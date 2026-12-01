@@ -41,6 +41,7 @@ export const NAV_TAB_GROUP: Record<string, NavGroupId> = {
   "exit-approvals": "vendas",
   suggestions: "vendas",
   reports: "relatorios",
+  relatorios: "relatorios",
   "size-history": "relatorios",
   "price-comparison": "relatorios",
   "users-admin": "sistema",

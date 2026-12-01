@@ -29,7 +29,6 @@ import {
   type TubeType
 } from "../utils/tireSpec";
 import { countByLine, detectProductLine, isProductLine, lineLabel, PRODUCT_LINES, productLineOf, type LineFilter, type ProductLine } from "../utils/productLine";
-import { getActiveLineScope, inCargaScope } from "../utils/lineScope";
 import { 
   Search, 
   Trash2, 
@@ -557,28 +556,18 @@ export default function StockTable({
 
   // ── Dados da compra: pedido ou NF, fornecedor e observação ──
   // Pedido da loja de carga (Itabuna Pneus): todo pneu de carga entra com a
-  // nota na mão. Aparecem para pneu de carga e acessório de caminhão, sempre
-  // para quem atua só na linha de carga, e em qualquer produto que já tenha
-  // esses dados. Não são obrigatórios: o estoque antigo cadastrado do zero nem
-  // sempre tem a nota.
-  const purchaseFieldsVisible = () =>
-    getActiveLineScope() === "CARGA" ||
-    !!(formPurchaseDoc || formSupplier || formPurchaseNote) ||
-    inCargaScope({
-      line: formLine || undefined,
-      size: formSize,
-      brand: formBrand,
-      model: formModel,
-      description: formDescription
-    });
-
+  // nota na mão. Sempre à vista, em todo cadastro: no começo o bloco só
+  // aparecia com uma medida de carga digitada, e quem abria o formulário achava
+  // que os campos não existiam. Não são obrigatórios: o estoque antigo
+  // cadastrado do zero nem sempre tem a nota.
   const renderPurchaseFields = (mode: "add" | "edit") => {
-    if (!purchaseFieldsVisible()) return null;
     const inputClass =
       "w-full px-3 py-2 border border-amber-200 rounded text-xs outline-none focus:ring-1 focus:ring-amber-500 bg-white text-slate-900";
     return (
       <div className="rounded border border-amber-200 bg-amber-50/60 p-2.5 space-y-2">
-        <p className="text-[11px] font-black uppercase tracking-wide text-amber-800">Dados da compra</p>
+        <p className="text-[11px] font-black uppercase tracking-wide text-amber-800">
+          Dados da compra <span className="font-bold normal-case tracking-normal text-amber-700/80">(opcional)</span>
+        </p>
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Nº do pedido ou NF</label>

@@ -103,6 +103,7 @@ const PublicStock = lazy(() => import("./components/PublicStock"));
 const PDFImporter = lazy(() => import("./components/PDFImporter"));
 const StockTable = lazy(() => import("./components/StockTable"));
 const MovementReports = lazy(() => import("./components/MovementReports"));
+const ReportsCenter = lazy(() => import("./components/ReportsCenter"));
 const UsersAdmin = lazy(() => import("./components/UsersAdmin"));
 const UnifiedStock = lazy(() => import("./components/UnifiedStock"));
 const DashboardAnalytics = lazy(() => import("./components/DashboardAnalytics"));
@@ -143,11 +144,13 @@ import {
   Search,
   Lightbulb,
   PanelLeftClose,
-  PanelLeftOpen
+  PanelLeftOpen,
+  FileText
 } from "lucide-react";
 import SidebarNav, { NAV_TAB_GROUP, type NavGroupId } from "./components/SidebarNav";
 import { findTransferSource, missingTransferFields, needsTransferRepair, transferredFields } from "./utils/transferValues";
 import { inLineScope, lineScopeShort, normalizeLineScope, setActiveLineScope, type LineScope } from "./utils/lineScope";
+import { sanitizePayments } from "./utils/calculationAssumptions";
 import {
   deletePrivateCosts,
   holdAfterFailure,
@@ -502,7 +505,7 @@ export default function App() {
   const [changePasswordError, setChangePasswordError] = useState("");
 
   // Active Tab/View state
-  const [activeTab, setActiveTab] = useState<"inventory" | "unified" | "analytics" | "stock-flow" | "pdf-import" | "reports" | "transfers" | "reservations" | "users-admin" | "how-to-use" | "catalogo" | "suggestions" | "price-comparison" | "size-history" | "exit-approvals">("analytics");
+  const [activeTab, setActiveTab] = useState<"inventory" | "unified" | "analytics" | "stock-flow" | "pdf-import" | "reports" | "relatorios" | "transfers" | "reservations" | "users-admin" | "how-to-use" | "catalogo" | "suggestions" | "price-comparison" | "size-history" | "exit-approvals">("analytics");
 
   // ── Menu lateral recolhido ──────────────────────────────────────────
   // Recolhido, o menu vira uma coluna só de ícones (72px) e devolve a largura
@@ -2574,7 +2577,8 @@ export default function App() {
         partyName: payload.partyName,
         partyDoc: payload.partyDoc,
         vehiclePlate: payload.vehiclePlate,
-        observation: payload.observation
+        observation: payload.observation,
+        payments: payload.payments
       });
       // O retorno mantem o formato de StockFlowResult porque a tela de sucesso e
       // o comprovante ja o consomem — mas `pendingApproval` avisa que NADA saiu
@@ -2949,6 +2953,11 @@ export default function App() {
         partyDoc: (payload.partyDoc || "").trim(),
         vehiclePlate: (payload.vehiclePlate || "").trim().toUpperCase(),
         observation: (payload.observation || "").trim(),
+        // Formas de pagamento da venda (operação inteira); só valem para
+        // saída "Venda". Sanitizadas; vazio = forma não informada.
+        ...(payload.reason?.trim() === "Venda" && sanitizePayments(payload.payments).length
+          ? { payments: sanitizePayments(payload.payments) }
+          : {}),
         status: "PENDENTE",
         requestedByUid: user.uid,
         requestedByEmail: user.email,
@@ -3083,6 +3092,12 @@ export default function App() {
           observation: exitData.observation || "",
           unitPrice: Number(item.unitPrice) || 0,
           totalAmount: (Number(item.unitPrice) || 0) * item.quantity,
+          // Formas de pagamento da venda (operação inteira, não por pneu):
+          // replicadas em cada movimento; os relatórios contam uma vez por
+          // operação. Ausente = forma não informada.
+          ...(exitData.reason === "Venda" && Array.isArray(exitData.payments) && exitData.payments.length
+            ? { payments: exitData.payments }
+            : {}),
           // Rastro dos dois lados: quem pediu e quem liberou ficam no próprio
           // movimento, não só no pedido.
           exitRequestId: exitId,
@@ -5201,7 +5216,10 @@ export default function App() {
     // Sugestões: a demanda que o estoque não atendeu.
     { tab: "suggestions", icon: Lightbulb, label: "Sugestões", short: "Sugestões", show: canSeeSuggestions, badge: pendingSuggestionsCount, badgeTone: "gold" },
     // ── Relatórios ──
-    { tab: "reports", icon: Activity, label: "Auditoria & Histórico", short: "Relatórios", show: notSeller },
+    // Central profissional imprimível (um por usuário, tipos separados,
+    // Premissas de cálculo). Disponível para todo mundo; escopo por filial.
+    { tab: "relatorios", icon: FileText, label: "Central de Relatórios", short: "Relatórios", show: true },
+    { tab: "reports", icon: Activity, label: "Auditoria & Histórico", short: "Auditoria", show: notSeller },
     // Colada em Auditoria de propósito: as duas leem a mesma coleção; aqui o
     // eixo é a MEDIDA, que é a unidade em que pneu é comprado.
     { tab: "size-history", icon: Ruler, label: "Histórico por Medida", short: "Medidas", show: notSeller },
@@ -5711,6 +5729,18 @@ export default function App() {
               userEmail={user.email}
               companies={companies}
               user={user}
+            />
+          )}
+
+          {activeTab === "relatorios" && (
+            <ReportsCenter
+              items={visibleStock}
+              companies={companies}
+              user={user}
+              movements={visibleMovements}
+              movementsTruncated={movementsTruncated}
+              loadingMore={loadingData}
+              onLoadMoreMovements={() => setMovementsLimit(prev => prev + MOVEMENTS_STEP)}
             />
           )}
 

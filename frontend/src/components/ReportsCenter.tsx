@@ -1,0 +1,958 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { CalendarDays, Printer, RotateCcw, Store, User, ChevronDown, ChevronUp } from "lucide-react";
+import { Company, MovementLog, StockItem, UserProfile, CalculationAssumptions } from "../types";
+import { formatBRL, isLowStock, toMillis } from "../utils";
+import { isCostStaff } from "../utils/privateCosts";
+import {
+  ASSUMPTION_LABELS,
+  PAYMENT_METHOD_LABEL,
+  calcSale,
+  loadAssumptions,
+  restoreDefaultAssumptions,
+  saveAssumptions,
+  sanitizePayments
+} from "../utils/calculationAssumptions";
+
+// ─────────────────────────────────────────────────────────────────
+// Central de Relatórios profissionais
+//
+// Cada usuário imprime o SEU relatório: escopo por empresa/filial (dono →
+// a própria loja; admin → escolhe; padrão igual ao Estoque Unificado).
+// Tipos separados, imprimíveis (A4, cabeçalho, totais, rodapé, página):
+//   1. Estoque              — lista de produtos e saldo
+//   2. Movimentações        — entradas/saídas do mês
+//   3. Inventário valorizado— saldo × preço (e × custo, só para quem vê custo)
+//   4. Estoque crítico/zerado
+//   5. Vendas / Faturamento mensal — com PREMISSAS DE CÁLCULO
+//   6. Por usuário / operador
+//
+// Premissas de cálculo (seção do relatório mensal):
+//   Valem para qualquer mês. Alterar um valor recalcula o relatório.
+//   Venda com mais de uma forma de pagamento usa a média das taxas
+//   PONDERADA pelo valor de cada forma. Padrões versionados no código
+//   (DEFAULT_CALCULATION_ASSUMPTIONS); "Restaurar padrão" volta a eles;
+//   num redeploy fresco os padrões voltam sozinhos. Edições ficam no
+//   navegador de quem editou (por usuário).
+// ─────────────────────────────────────────────────────────────────
+
+type ReportKind =
+  | "ESTOQUE"
+  | "MOVIMENTACOES"
+  | "INVENTARIO_VALORIZADO"
+  | "CRITICOS"
+  | "VENDAS_MENSAL"
+  | "POR_USUARIO";
+
+const REPORT_KINDS: { kind: ReportKind; label: string; description: string }[] = [
+  { kind: "ESTOQUE", label: "Estoque", description: "Lista de produtos e saldo por filial." },
+  { kind: "MOVIMENTACOES", label: "Movimentações", description: "Entradas e saídas do mês escolhido." },
+  { kind: "INVENTARIO_VALORIZADO", label: "Inventário valorizado", description: "Saldo × preço (e × custo, quando você vê custo)." },
+  { kind: "CRITICOS", label: "Estoque crítico / zerados", description: "Produtos abaixo do mínimo ou zerados." },
+  { kind: "VENDAS_MENSAL", label: "Vendas / Faturamento mensal", description: "Mês escolhido + Premissas de cálculo." },
+  { kind: "POR_USUARIO", label: "Por usuário / operador", description: "Movimentações separadas por usuário no mês." }
+];
+
+interface ReportsCenterProps {
+  items: StockItem[];
+  companies: Company[];
+  user: UserProfile;
+  movements: MovementLog[];
+  movementsTruncated?: boolean;
+  onLoadMoreMovements?: () => void;
+  loadingMore?: boolean;
+}
+
+interface ConsolidatedRow {
+  sku: string;
+  brand: string;
+  model: string;
+  size: string;
+  description: string;
+  priceCash: number;
+  priceInstallment: number;
+  costPrice: number;                       // custo informado (0 = não informado)
+  minStock?: number;
+  perCompany: Record<string, number>;      // companyId → quantidade
+  total: number;
+  anyDoc: boolean;
+  lowStockDoc: StockItem | null;           // doc para isLowStock
+}
+
+const PAGE_BREAK_STYLE = `
+@media print {
+  @page { size: A4 landscape; margin: 10mm; }
+  html, body { background: white !important; }
+  body.printing-reports * { visibility: hidden !important; }
+  body.printing-reports .print-area, body.printing-reports .print-area * { visibility: visible !important; }
+  body.printing-reports .no-print { display: none !important; }
+  body.printing-reports .print-area {
+    position: absolute; left: 0; top: 0; width: 100%;
+    background: white !important; color: black !important;
+  }
+  body.printing-reports .print-area table { font-size: 9px; }
+  .print-area thead { display: table-header-group; }
+  .print-area tfoot { display: table-footer-group; }
+  .print-area tr { page-break-inside: avoid; }
+  .print-area h1, .print-area h2, .print-area h3 { page-break-after: avoid; }
+}
+`;
+
+const MONTH_NAMES = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+
+function currentYearMonth(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function monthLabel(ym: string): string {
+  const [y, m] = ym.split("-").map(Number);
+  if (!y || !m) return ym;
+  return `${MONTH_NAMES[m - 1]} ${y}`;
+}
+
+function inMonth(millis: number, ym: string): boolean {
+  if (!millis) return false;
+  const d = new Date(millis);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}` === ym;
+}
+
+function fmtMoney(v: number): string { return formatBRL(Number(v) || 0); }
+
+export default function ReportsCenter({
+  items, companies, user, movements, movementsTruncated, onLoadMoreMovements, loadingMore
+}: ReportsCenterProps) {
+  const isAdmin = user.role === "admin";
+  const canSeeCost = isCostStaff(user);   // custo é privado: só admin/dono (firestore stock_costs)
+
+  const [kind, setKind] = useState<ReportKind>("ESTOQUE");
+  const [month, setMonth] = useState<string>(currentYearMonth());
+  const [companyIds, setCompanyIds] = useState<string[]>([]);
+  const [generatedAt, setGeneratedAt] = useState<Date>(new Date());
+
+  // ── Premissas de cálculo (por usuário, neste navegador) ──
+  const [assumptions, setAssumptions] = useState<CalculationAssumptions>(() => loadAssumptions(user.uid));
+  const [showAssumptions, setShowAssumptions] = useState(true);
+
+  const updateAssumption = (key: keyof CalculationAssumptions, raw: string) => {
+    const n = Number(raw.replace(",", "."));
+    const value = Number.isFinite(n) && n >= 0 ? n : 0;
+    setAssumptions(prev => {
+      const next = { ...prev, [key]: value };
+      saveAssumptions(user.uid, next);
+      return next;
+    });
+  };
+
+  const restoreDefaults = () => {
+    const next = restoreDefaultAssumptions(user.uid);
+    setAssumptions(next);
+  };
+
+  // ── Escopo por usuário/filial (mesmo padrão do Estoque Unificado) ──
+  const defaultCompanyIds = useMemo(() => {
+    if (isAdmin || user.role === "vendedor") return companies.map(c => c.id);
+    return companies.filter(c => c.id === user.companyId).map(c => c.id);
+  }, [companies, isAdmin, user.role, user.companyId]);
+
+  useEffect(() => {
+    setCompanyIds(prev =>
+      prev.length === 0
+        ? defaultCompanyIds
+        : prev.filter(id => companies.some(c => c.id === id))
+    );
+  }, [defaultCompanyIds, companies]);
+
+  const scopeCompanies = useMemo(
+    () => companies.filter(c => companyIds.includes(c.id)),
+    [companies, companyIds]
+  );
+  const scopeCompanyIds = useMemo(() => new Set(companyIds), [companyIds]);
+
+  const toggleCompany = (id: string) => {
+    setCompanyIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+  };
+
+  // ── Estoque consolidado (só docs das filiais selecionadas) ──
+  const stockRows = useMemo((): ConsolidatedRow[] => {
+    const bySku = new Map<string, ConsolidatedRow>();
+    for (const item of items) {
+      const companyId = item.companyId || "";
+      if (!scopeCompanyIds.has(companyId)) continue;
+      const sku = item.sku || item.id;
+      let row = bySku.get(sku);
+      if (!row) {
+        row = {
+          sku,
+          brand: item.brand || "",
+          model: item.model || "",
+          size: item.size || "",
+          description: `${item.brand || ""} ${item.model || ""} ${item.size || ""}`.trim(),
+          priceCash: Number(item.priceCash ?? item.price) || 0,
+          priceInstallment: Number(item.priceInstallment ?? item.priceCash ?? item.price) || 0,
+          costPrice: 0,
+          minStock: item.minStock,
+          perCompany: {},
+          total: 0,
+          anyDoc: false,
+          lowStockDoc: null
+        };
+        bySku.set(sku, row);
+      }
+      const qty = Number(item.quantity) || 0;
+      row.perCompany[companyId] = (row.perCompany[companyId] || 0) + qty;
+      row.total += qty;
+      row.anyDoc = true;
+      // preço/custo: da primeira filial que tiver preenchido
+      if (!row.priceCash) row.priceCash = Number(item.priceCash ?? item.price) || 0;
+      if (!row.priceInstallment) row.priceInstallment = Number(item.priceInstallment ?? item.priceCash ?? item.price) || 0;
+      if (!row.costPrice && Number(item.costPrice) > 0) row.costPrice = Number(item.costPrice) || 0;
+      if (row.minStock === undefined && item.minStock !== undefined) row.minStock = item.minStock;
+      if (!row.lowStockDoc) row.lowStockDoc = item;
+    }
+    return Array.from(bySku.values())
+      .filter(r => r.anyDoc)
+      .sort((a, b) => a.sku.localeCompare(b.sku));
+  }, [items, scopeCompanyIds]);
+
+  const stockTotals = useMemo(() => {
+    let units = 0, valueCash = 0, valueInstallment = 0, valueCost = 0, costKnown = 0;
+    for (const r of stockRows) {
+      units += r.total;
+      valueCash += r.total * r.priceCash;
+      valueInstallment += r.total * r.priceInstallment;
+      if (r.costPrice > 0) { valueCost += r.total * r.costPrice; costKnown += r.total; }
+    }
+    return { units, valueCash, valueInstallment, valueCost, costKnown };
+  }, [stockRows]);
+
+  const criticalRows = useMemo(
+    () => stockRows.filter(r =>
+      r.total === 0 || (r.lowStockDoc ? isLowStock(r.lowStockDoc, r.total) : false)
+    ),
+    [stockRows]
+  );
+
+  // ── Movimentações do mês (filtradas por empresa + mês) ──
+  const scopedMonthMovements = useMemo(() =>
+    movements.filter(m =>
+      scopeCompanyIds.has(m.companyId || "") &&
+      inMonth(toMillis(m.timestamp), month) &&
+      !m.reversalOf
+    ),
+    [movements, scopeCompanyIds, month]
+  );
+
+  // operações que foram estornadas (existe movimento de estorno apontando para elas)
+  const reversedOperationKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of movements) if (m.reversalOf) set.add(m.reversalOf);
+    return set;
+  }, [movements]);
+
+  const opKeyOf = (m: MovementLog) => m.operationId || `solo:${m.id}`;
+  const isReversedOp = (m: MovementLog) => reversedOperationKeys.has(opKeyOf(m));
+
+  // ── Vendas / Faturamento mensal ──
+  const sales = useMemo(() => {
+    const byOp = new Map<string, { key: string; millis: number; company: string; operatorUid: string; operator: string; amount: number; payments?: any; units: number }>();
+    for (const m of scopedMonthMovements) {
+      if (m.type !== "SAIDA") continue;
+      if ((m.operationReason || "").trim() !== "Venda") continue;
+      const key = m.operationId || `solo:${m.id}`;
+      if (reversedOperationKeys.has(key)) continue;               // venda estornada não conta
+      const existing = byOp.get(key);
+      const amount = Number(m.totalAmount) || 0;
+      const units = Math.abs(Number(m.quantity) || 0);
+      if (existing) {
+        existing.amount += amount;
+        existing.units += units;
+        if (!existing.payments && m.payments) existing.payments = m.payments;
+      } else {
+        byOp.set(key, {
+          key,
+          millis: toMillis(m.timestamp),
+          company: m.companyName || "",
+          operatorUid: m.requestedByUid || m.userId || "",
+          operator: m.requestedByName || m.userEmail || "—",
+          amount,
+          units,
+          payments: m.payments
+        });
+      }
+    }
+    const list = Array.from(byOp.values()).sort((a, b) => a.millis - b.millis);
+
+    let totalSales = 0, totalUnits = 0, totalTax = 0, totalFees = 0;
+    let netWithInfo = 0, salesWithPaymentInfo = 0, salesWithoutPaymentInfo = 0;
+    const paymentMix = new Map<string, number>();   // forma → valor pago
+    let operationsNotCovering = 0;
+    const taxRate = Number(assumptions.impostoSobreVenda) || 0;
+
+    for (const s of list) {
+      totalSales += s.amount;
+      totalUnits += s.units;
+      const calc = calcSale(s.amount, sanitizePayments(s.payments), assumptions);
+      totalTax += calc.taxAmount;
+      if (calc.hasPaymentInfo) {
+        salesWithPaymentInfo += s.amount;
+        totalFees += calc.feeAmount || 0;
+        netWithInfo += calc.netAmount || 0;
+        if (!calc.paymentsCoverSale) operationsNotCovering += 1;
+        for (const p of sanitizePayments(s.payments)) {
+          const label = PAYMENT_METHOD_LABEL[p.method] || p.method;
+          paymentMix.set(label, (paymentMix.get(label) || 0) + p.amount);
+        }
+      } else {
+        salesWithoutPaymentInfo += s.amount;
+      }
+    }
+    // imposto incide sobre TODA venda do mês; taxa só sobre o que tem forma informada.
+    const taxOnAll = totalSales * taxRate / 100;
+    return {
+      list, totalSales, totalUnits, totalTax, totalFees, netWithInfo,
+      salesWithPaymentInfo, salesWithoutPaymentInfo, operationsNotCovering,
+      paymentMix: Array.from(paymentMix.entries()).sort((a, b) => b[1] - a[1]),
+      taxOnAll,
+      netOnSalesWithInfo: salesWithPaymentInfo - totalTax /* informativo */ ,
+      saleCount: list.length
+    };
+  }, [scopedMonthMovements, reversedOperationKeys, assumptions]);
+
+  // ── Por usuário / operador ──
+  const perOperator = useMemo(() => {
+    const byUser = new Map<string, { uid: string; name: string; entradas: number; saidas: number; entradasValor: number; saidasValor: number; movimentos: number; vendasValor: number }>();
+    for (const m of scopedMonthMovements) {
+      if (isReversedOp(m)) continue;   // operação estornada não conta
+      const uid = m.requestedByUid || m.userId || m.userEmail || "—";
+      const name = m.requestedByName || m.userEmail || "—";
+      let row = byUser.get(uid);
+      if (!row) { row = { uid, name, entradas: 0, saidas: 0, entradasValor: 0, saidasValor: 0, movimentos: 0, vendasValor: 0 }; byUser.set(uid, row); }
+      const qty = Math.abs(Number(m.quantity) || 0);
+      const valor = Number(m.totalAmount) || 0;
+      row.movimentos += 1;
+      if (m.type === "ENTRADA" || m.type === "TRANSFERENCIA_ENTRADA" || m.type === "IMPORTACAO") { row.entradas += qty; row.entradasValor += valor; }
+      if (m.type === "SAIDA" || m.type === "TRANSFERENCIA_SAIDA") { row.saidas += qty; row.saidasValor += valor; }
+      if (m.type === "SAIDA" && (m.operationReason || "").trim() === "Venda") row.vendasValor += valor;
+    }
+    return Array.from(byUser.values()).sort((a, b) => b.movimentos - a.movimentos);
+  }, [scopedMonthMovements]);
+
+  // ── Impressão profissional ──
+  const handlePrint = () => {
+    setGeneratedAt(new Date());
+    const body = document.body;
+    const done = () => body.classList.remove("printing-reports");
+    body.classList.add("printing-reports");
+    window.addEventListener("afterprint", done, { once: true });
+    // dá um frame para aplicar classe/CSS antes de abrir o diálogo
+    requestAnimationFrame(() => { window.print(); setTimeout(done, 500); });
+  };
+
+  const kindInfo = REPORT_KINDS.find(k => k.kind === kind)!;
+  const showMonth = kind !== "ESTOQUE" && kind !== "INVENTARIO_VALORIZADO" && kind !== "CRITICOS";
+  const companyLine = scopeCompanies.length === 0
+    ? "NENHUMA FILIAL SELECIONADA"
+    : scopeCompanies.length === companies.length && companies.length > 1
+      ? `TODAS AS FILIAIS (${companies.length})`
+      : scopeCompanies.map(c => c.name).join(" • ");
+
+  const generatedStr = generatedAt.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+  return (
+    <div className="space-y-4">
+      <style>{PAGE_BREAK_STYLE}</style>
+
+      {/* ── Controles (não imprimem) ── */}
+      <div className="no-print bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-black text-slate-900 uppercase tracking-wider">Central de Relatórios</h2>
+            <p className="text-[11px] font-semibold text-slate-500 mt-0.5">
+              Relatório profissional imprimível — separado por usuário e por tipo. Você imprime o seu; nada sai para o banco.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handlePrint}
+            disabled={scopeCompanies.length === 0}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-gold-400 text-xs font-black uppercase tracking-wider hover:bg-slate-800 disabled:opacity-40 cursor-pointer shadow-md"
+          >
+            <Printer size={15} /> Imprimir relatório
+          </button>
+        </div>
+
+        {/* Tipo */}
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
+          {REPORT_KINDS.map(k => (
+            <button
+              key={k.kind}
+              type="button"
+              onClick={() => setKind(k.kind)}
+              className={`text-left rounded-xl border px-3 py-2 transition-all cursor-pointer ${
+                kind === k.kind ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              <div className="text-[11px] font-black uppercase tracking-wider">{k.label}</div>
+              <div className={`text-[9px] font-semibold mt-0.5 ${kind === k.kind ? "text-slate-300" : "text-slate-400"}`}>{k.description}</div>
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-end gap-3">
+          {/* Filial(is) — escopo por usuário */}
+          <div className="flex-1 min-w-[240px]">
+            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5 flex items-center gap-1">
+              <Store size={11} /> Filial(is) {!isAdmin && !user.companyId ? "" : isAdmin ? "(você escolhe)" : "(sua loja)"}
+            </label>
+            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-1.5 border border-slate-200 rounded-xl bg-slate-50/50">
+              {companies.map(c => {
+                const own = !isAdmin && user.companyId === c.id;
+                const active = companyIds.includes(c.id);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => toggleCompany(c.id)}
+                    disabled={!isAdmin}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all ${
+                      active ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-600 border-slate-200 hover:bg-slate-100"
+                    } ${!isAdmin ? "cursor-default opacity-90" : "cursor-pointer"}`}
+                    title={own ? "Sua loja" : isAdmin ? c.name : "Você só imprime o estoque da sua loja"}
+                  >
+                    {active ? "✓ " : ""}{c.name}{own ? " (sua loja)" : ""}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {showMonth && (
+            <div className="w-44">
+              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5 flex items-center gap-1">
+                <CalendarDays size={11} /> Mês
+              </label>
+              <input
+                type="month"
+                value={month}
+                onChange={e => setMonth(e.target.value || currentYearMonth())}
+                className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-slate-200 rounded-xl outline-none focus:ring-4 focus:ring-gold-500/10 focus:border-gold-500 font-bold"
+              />
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* ── PREMISSAS DE CÁLCULO (relatório mensal) ── */}
+      {kind === "VENDAS_MENSAL" && (
+        <div className="no-print bg-amber-50/70 border border-amber-200 rounded-2xl p-4 space-y-3">
+          <button
+            type="button"
+            onClick={() => setShowAssumptions(v => !v)}
+            className="w-full flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <div className="text-left">
+              <h3 className="text-xs font-black text-amber-900 uppercase tracking-wider">Premissas de cálculo</h3>
+              <p className="text-[10px] font-semibold text-amber-800/70 mt-0.5">
+                Valem para qualquer mês. Alterar um valor recalcula o relatório. Venda com mais de uma forma de pagamento usa a média das taxas ponderada pelo valor de cada forma.
+              </p>
+            </div>
+            {showAssumptions ? <ChevronUp size={16} className="text-amber-700" /> : <ChevronDown size={16} className="text-amber-700" />}
+          </button>
+
+          {showAssumptions && (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2">
+                {ASSUMPTION_LABELS.map(({ key, label }) => (
+                  <div key={key}>
+                    <label className="block text-[9px] font-black text-amber-800 uppercase tracking-wider mb-1">{label}</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={assumptions[key]}
+                      onChange={e => updateAssumption(key, e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs text-slate-800 bg-white border border-amber-200 rounded-lg outline-none focus:ring-1 focus:ring-amber-500 font-mono text-right font-bold"
+                    />
+                  </div>
+                ))}
+              </div>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <p className="text-[9px] font-semibold text-amber-800/60">
+                  Padrões versionados no código (num redeploy fresco voltam a estes valores). Suas edições ficam neste navegador, por usuário.
+                </p>
+                <button
+                  type="button"
+                  onClick={restoreDefaults}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-amber-800 text-[10px] font-black uppercase tracking-wider hover:bg-amber-100 cursor-pointer"
+                >
+                  <RotateCcw size={12} /> Restaurar padrão
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* ════════════ RELATÓRIO IMPRIMÍVEL ════════════ */}
+      <div className="print-area bg-white border border-slate-200 rounded-2xl shadow-xs p-5 font-sans text-slate-900" data-report={kind}>
+        {/* Cabeçalho profissional */}
+        <div className="border-b-2 border-slate-900 pb-3 mb-3">
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <div className="text-lg font-black tracking-wide uppercase">{kindInfo.label}</div>
+              <div className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider mt-0.5">
+                {kindInfo.description}
+              </div>
+            </div>
+            <div className="text-right text-[9px] font-semibold text-slate-500 uppercase tracking-wider">
+              <div>Emitido em {generatedStr}</div>
+              <div className="flex items-center justify-end gap-1 mt-0.5"><User size={9} /> {user.displayName || user.email}</div>
+            </div>
+          </div>
+          <div className="mt-2 text-[10px] font-bold uppercase tracking-wide text-slate-700">
+            <span className="inline-flex items-center gap-1"><Store size={10} /> {companyLine}</span>
+            {showMonth && <span className="ml-3 inline-flex items-center gap-1"><CalendarDays size={10} /> Mês: {monthLabel(month)}</span>}
+          </div>
+        </div>
+
+        {scopeCompanies.length === 0 ? (
+          <p className="text-center text-slate-400 text-sm font-bold py-8">Selecione ao menos uma filial.</p>
+        ) : kind === "ESTOQUE" ? (
+          <StockSection rows={stockRows} scopeCompanies={scopeCompanies} totals={stockTotals} canSeeCost={canSeeCost} title="" />
+        ) : kind === "CRITICOS" ? (
+          <CriticalSection rows={criticalRows} scopeCompanies={scopeCompanies} />
+        ) : kind === "INVENTARIO_VALORIZADO" ? (
+          <ValuedInventorySection rows={stockRows} totals={stockTotals} canSeeCost={canSeeCost} />
+        ) : kind === "MOVIMENTACOES" ? (
+          <MovementsSection movements={scopedMonthMovements} truncated={movementsTruncated} />
+        ) : kind === "VENDAS_MENSAL" ? (
+          <MonthlySalesSection sales={sales} assumptions={assumptions} month={month} truncated={movementsTruncated} />
+        ) : (
+          <PerOperatorSection rows={perOperator} month={month} truncated={movementsTruncated} />
+        )}
+
+        {/* Rodapé */}
+        <div className="mt-4 pt-2 border-t border-slate-300 flex items-center justify-between text-[8px] font-semibold text-slate-400 uppercase tracking-wider">
+          <span>Relatório emitido em {generatedStr} por {user.displayName || user.email}</span>
+          <span>{kindInfo.label} · {companyLine}</span>
+        </div>
+      </div>
+
+      {/* "Carregar mais" (janela de movimentos) — não imprime */}
+      {movementsTruncated && kind !== "ESTOQUE" && kind !== "INVENTARIO_VALORIZADO" && kind !== "CRITICOS" && onLoadMoreMovements && (
+        <div className="no-print text-center">
+          <button
+            type="button"
+            onClick={onLoadMoreMovements}
+            disabled={loadingMore}
+            className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-slate-600 text-[10px] font-black uppercase tracking-wider hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+          >
+            {loadingMore ? "Carregando…" : "Carregar mais movimentos (totais ainda incompletos)"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ───────────────────────────── Seções imprimíveis ─────────────────────────────
+
+function StockSection({ rows, scopeCompanies, totals, canSeeCost, title }: {
+  rows: ConsolidatedRow[]; scopeCompanies: Company[];
+  totals: { units: number; valueCash: number; valueInstallment: number; valueCost: number; costKnown: number };
+  canSeeCost: boolean; title?: string;
+}) {
+  return (
+    <>
+      {title && <h3 className="text-xs font-black uppercase tracking-wider mb-2">{title}</h3>}
+      <table className="w-full border-collapse text-[9px]">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Código</th>
+            <th className="py-1 px-2">Medida</th>
+            <th className="py-1 px-2">Descrição</th>
+            {scopeCompanies.map(c => <th key={c.id} className="py-1 px-1 text-center">{c.name.substring(0, 8)}</th>)}
+            <th className="py-1 px-1 text-center">Total</th>
+            <th className="py-1 px-1 text-right">Preço à vista</th>
+            {canSeeCost && <th className="py-1 px-1 text-right">Custo</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhum produto.</td></tr>
+          ) : rows.map((r, i) => (
+            <tr key={r.sku} className={i % 2 ? "bg-slate-50" : ""}>
+              <td className="py-1 px-2 font-mono font-bold">{r.sku}</td>
+              <td className="py-1 px-2 font-mono">{r.size}</td>
+              <td className="py-1 px-2">{`${r.brand} ${r.model}`.trim()}</td>
+              {scopeCompanies.map(c => <td key={c.id} className="py-1 px-1 text-center">{r.perCompany[c.id] || 0}</td>)}
+              <td className="py-1 px-1 text-center font-black">{r.total}</td>
+              <td className="py-1 px-1 text-right font-mono">{fmtMoney(r.priceCash)}</td>
+              {canSeeCost && <td className="py-1 px-1 text-right font-mono">{r.costPrice > 0 ? fmtMoney(r.costPrice) : "—"}</td>}
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr className="bg-slate-100 font-black border-t-2 border-slate-900">
+            <td colSpan={3 + scopeCompanies.length} className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">
+              {rows.length} produto(s) · {totals.units} un
+            </td>
+            <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(totals.valueCash)}</td>
+            {canSeeCost && <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(totals.valueCost)}</td>}
+          </tr>
+        </tfoot>
+      </table>
+    </>
+  );
+}
+
+function CriticalSection({ rows, scopeCompanies }: { rows: ConsolidatedRow[]; scopeCompanies: Company[] }) {
+  return (
+    <>
+      <p className="text-[9px] font-semibold text-slate-500 mb-2">Produtos zerados ou abaixo do estoque mínimo nas filiais selecionadas.</p>
+      <table className="w-full border-collapse text-[9px]">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Código</th>
+            <th className="py-1 px-2">Medida</th>
+            <th className="py-1 px-2">Descrição</th>
+            {scopeCompanies.map(c => <th key={c.id} className="py-1 px-1 text-center">{c.name.substring(0, 8)}</th>)}
+            <th className="py-1 px-1 text-center">Saldo</th>
+            <th className="py-1 px-1 text-center">Mín.</th>
+            <th className="py-1 px-2">Situação</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nada crítico. 👍</td></tr>
+          ) : rows.map((r, i) => (
+            <tr key={r.sku} className={i % 2 ? "bg-slate-50" : ""}>
+              <td className="py-1 px-2 font-mono font-bold">{r.sku}</td>
+              <td className="py-1 px-2 font-mono">{r.size}</td>
+              <td className="py-1 px-2">{`${r.brand} ${r.model}`.trim()}</td>
+              {scopeCompanies.map(c => <td key={c.id} className="py-1 px-1 text-center">{r.perCompany[c.id] || 0}</td>)}
+              <td className="py-1 px-1 text-center font-black">{r.total}</td>
+              <td className="py-1 px-1 text-center">{r.lowStockDoc?.minStock ?? "—"}</td>
+              <td className="py-1 px-2 font-bold">{r.total === 0 ? "ZERADO" : "ABAIXO DO MÍNIMO"}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot><tr className="bg-slate-100 font-black border-t-2 border-slate-900"><td colSpan={99} className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">{rows.length} produto(s) crítico(s)</td></tr></tfoot>
+      </table>
+    </>
+  );
+}
+
+function ValuedInventorySection({ rows, totals, canSeeCost }: {
+  rows: ConsolidatedRow[];
+  totals: { units: number; valueCash: number; valueInstallment: number; valueCost: number; costKnown: number };
+  canSeeCost: boolean;
+}) {
+  return (
+    <>
+      <table className="w-full border-collapse text-[9px]">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Código</th>
+            <th className="py-1 px-2">Medida</th>
+            <th className="py-1 px-2">Descrição</th>
+            <th className="py-1 px-1 text-center">Saldo</th>
+            <th className="py-1 px-1 text-right">Preço à vista</th>
+            <th className="py-1 px-1 text-right">Valor (à vista)</th>
+            <th className="py-1 px-1 text-right">Valor (a prazo)</th>
+            {canSeeCost && <th className="py-1 px-1 text-right">Custo</th>}
+            {canSeeCost && <th className="py-1 px-1 text-right">Valor (custo)</th>}
+            {canSeeCost && <th className="py-1 px-1 text-right">Margem</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhum produto.</td></tr>
+          ) : rows.map((r, i) => {
+            const valCash = r.total * r.priceCash;
+            const valInst = r.total * r.priceInstallment;
+            const valCost = r.total * r.costPrice;
+            const margin = r.costPrice > 0 && r.priceCash > 0 ? ((r.priceCash - r.costPrice) / r.priceCash) * 100 : null;
+            return (
+              <tr key={r.sku} className={i % 2 ? "bg-slate-50" : ""}>
+                <td className="py-1 px-2 font-mono font-bold">{r.sku}</td>
+                <td className="py-1 px-2 font-mono">{r.size}</td>
+                <td className="py-1 px-2">{`${r.brand} ${r.model}`.trim()}</td>
+                <td className="py-1 px-1 text-center font-black">{r.total}</td>
+                <td className="py-1 px-1 text-right font-mono">{fmtMoney(r.priceCash)}</td>
+                <td className="py-1 px-1 text-right font-mono">{fmtMoney(valCash)}</td>
+                <td className="py-1 px-1 text-right font-mono">{fmtMoney(valInst)}</td>
+                {canSeeCost && <td className="py-1 px-1 text-right font-mono">{r.costPrice > 0 ? fmtMoney(r.costPrice) : "—"}</td>}
+                {canSeeCost && <td className="py-1 px-1 text-right font-mono">{r.costPrice > 0 ? fmtMoney(valCost) : "—"}</td>}
+                {canSeeCost && <td className="py-1 px-1 text-right font-mono">{margin === null ? "—" : `${margin.toFixed(1).replace(".", ",")}%`}</td>}
+              </tr>
+            );
+          })}
+        </tbody>
+        <tfoot>
+          <tr className="bg-slate-100 font-black border-t-2 border-slate-900">
+            <td colSpan={3} className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">{rows.length} produto(s) · {totals.units} un</td>
+            <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(totals.valueCash)}</td>
+            <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(totals.valueInstallment)}</td>
+            {canSeeCost && <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(totals.valueCost)}</td>}
+            {canSeeCost && <td colSpan={2} className="py-1.5 px-1 text-right font-mono text-[8px]">custo informado em {totals.costKnown} un</td>}
+          </tr>
+        </tfoot>
+      </table>
+      {canSeeCost && (
+        <p className="mt-2 text-[8px] font-semibold text-slate-400">
+          Valor (custo) só soma pneus com custo informado; "0 = não informado" nunca conta como custo zero. Custo é informação privada — só admin/dono veem.
+        </p>
+      )}
+    </>
+  );
+}
+
+const MOVEMENT_LABEL: Record<string, string> = {
+  ENTRADA: "Entrada", SAIDA: "Saída", IMPORTACAO: "Importação", AJUSTE: "Ajuste",
+  TRANSFERENCIA_SAIDA: "Transferência (saída)", TRANSFERENCIA_ENTRADA: "Transferência (entrada)"
+};
+
+function MovementsSection({ movements, truncated }: { movements: MovementLog[]; truncated?: boolean }) {
+  const sorted = [...movements].sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
+  let entradas = 0, saidas = 0;
+  for (const m of sorted) {
+    const q = Math.abs(Number(m.quantity) || 0);
+    if (m.type === "ENTRADA" || m.type === "TRANSFERENCIA_ENTRADA" || m.type === "IMPORTACAO") entradas += q;
+    if (m.type === "SAIDA" || m.type === "TRANSFERENCIA_SAIDA") saidas += q;
+  }
+  return (
+    <>
+      {truncated && <TruncatedNote />}
+      <table className="w-full border-collapse text-[9px]">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Data</th>
+            <th className="py-1 px-2">Operação</th>
+            <th className="py-1 px-2">Código</th>
+            <th className="py-1 px-2">Pneu</th>
+            <th className="py-1 px-1 text-center">Qtd</th>
+            <th className="py-1 px-1 text-right">Valor</th>
+            <th className="py-1 px-2">Filial</th>
+            <th className="py-1 px-2">Operador</th>
+            <th className="py-1 px-2">Motivo</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sorted.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhuma movimentação no mês.</td></tr>
+          ) : sorted.map((m, i) => (
+            <tr key={m.id} className={i % 2 ? "bg-slate-50" : ""}>
+              <td className="py-1 px-2 whitespace-nowrap">{new Date(toMillis(m.timestamp)).toLocaleDateString("pt-BR")}</td>
+              <td className="py-1 px-2 font-bold">{MOVEMENT_LABEL[m.type] || m.type}{m.operationReason ? ` · ${m.operationReason}` : ""}</td>
+              <td className="py-1 px-2 font-mono">{m.sku}</td>
+              <td className="py-1 px-2">{`${m.brand} ${m.model} ${m.size}`.trim()}</td>
+              <td className="py-1 px-1 text-center font-black">{m.quantity > 0 ? `+${m.quantity}` : m.quantity}</td>
+              <td className="py-1 px-1 text-right font-mono">{Number(m.totalAmount) > 0 ? fmtMoney(Number(m.totalAmount)) : "—"}</td>
+              <td className="py-1 px-2">{m.companyName || ""}</td>
+              <td className="py-1 px-2">{m.requestedByName || m.userEmail}</td>
+              <td className="py-1 px-2 max-w-[160px] truncate" title={m.reason}>{m.operationReason || m.reason}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot><tr className="bg-slate-100 font-black border-t-2 border-slate-900"><td colSpan={4} className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">{sorted.length} mov. · +{entradas}/−{saidas} un</td><td colSpan={99} /></tr></tfoot>
+      </table>
+    </>
+  );
+}
+
+interface SalesAgg {
+  list: { key: string; millis: number; company: string; operatorUid: string; operator: string; amount: number; units: number }[];
+  totalSales: number; totalUnits: number; totalTax: number; totalFees: number; netWithInfo: number;
+  salesWithPaymentInfo: number; salesWithoutPaymentInfo: number; operationsNotCovering: number;
+  paymentMix: [string, number][]; taxOnAll: number; saleCount: number;
+}
+
+function MonthlySalesSection({ sales, assumptions, month, truncated }: { sales: SalesAgg; assumptions: CalculationAssumptions; month: string; truncated?: boolean }) {
+  const pct = (v: number) => `${v.toFixed(2).replace(".", ",")}%`;
+  return (
+    <>
+      {truncated && <TruncatedNote />}
+
+      {/* Resumo */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+        <SummaryCard label="Vendas no mês" value={String(sales.saleCount)} sub={`${sales.totalUnits} pneu(s)`} />
+        <SummaryCard label="Total vendido" value={fmtMoney(sales.totalSales)} />
+        <SummaryCard label={`Imposto s/ venda (${pct(assumptions.impostoSobreVenda)})`} value={`− ${fmtMoney(sales.totalTax)}`} />
+        <SummaryCard label="Taxas por forma de pagamento" value={`− ${fmtMoney(sales.totalFees)}`} sub={`sobre ${fmtMoney(sales.salesWithPaymentInfo)} com forma informada`} />
+      </div>
+
+      <div className="rounded-xl border-2 border-emerald-600 bg-emerald-50 p-3 mb-3">
+        <div className="text-[9px] font-black uppercase tracking-wider text-emerald-800">Líquido (venda − imposto − taxa)</div>
+        <div className="text-lg font-black font-mono text-emerald-900 mt-0.5">{fmtMoney(sales.totalSales - sales.totalTax - sales.totalFees)}</div>
+        <div className="text-[9px] font-semibold text-emerald-700/80 mt-1">
+          Imposto sobre todas as vendas ({fmtMoney(sales.totalSales)} − {fmtMoney(sales.totalTax)}); taxa por forma só sobre vendas com forma informada.
+          {sales.salesWithoutPaymentInfo > 0 && ` ${fmtMoney(sales.salesWithoutPaymentInfo)} em vendas SEM forma de pagamento informada — taxa não calculada (não inventamos Pix).`}
+        </div>
+      </div>
+
+      {/* Premissas usadas (impressas junto) */}
+      <details className="mb-3 text-[9px]">
+        <summary className="cursor-pointer font-black uppercase tracking-wider text-slate-600">Premissas de cálculo usadas (%)</summary>
+        <div className="grid grid-cols-3 md:grid-cols-4 gap-1 mt-2">
+          {ASSUMPTION_LABELS.map(({ key, label }) => (
+            <div key={key} className="flex justify-between border border-slate-200 rounded px-2 py-1 font-semibold">
+              <span className="text-slate-500">{label.replace(" (%)", "")}</span>
+              <span className="font-mono">{pct(Number(assumptions[key]) || 0)}</span>
+            </div>
+          ))}
+        </div>
+        <p className="mt-1 text-slate-400 font-semibold">Valem para qualquer mês. Venda com mais de uma forma usa a média das taxas ponderada pelo valor de cada forma.</p>
+      </details>
+
+      {/* Composição das formas de pagamento */}
+      {sales.paymentMix.length > 0 && (
+        <table className="w-full border-collapse text-[9px] mb-3">
+          <thead>
+            <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+              <th className="py-1 px-2">Forma de pagamento</th>
+              <th className="py-1 px-1 text-right">Valor pago</th>
+              <th className="py-1 px-1 text-right">% do total com forma</th>
+            </tr>
+          </thead>
+          <tbody>
+            {sales.paymentMix.map(([label, val], i) => (
+              <tr key={label} className={i % 2 ? "bg-slate-50" : ""}>
+                <td className="py-1 px-2">{label}</td>
+                <td className="py-1 px-1 text-right font-mono">{fmtMoney(val)}</td>
+                <td className="py-1 px-1 text-right font-mono">{sales.salesWithPaymentInfo > 0 ? pct((val / sales.salesWithPaymentInfo) * 100) : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot><tr className="bg-slate-100 font-black border-t-2 border-slate-900"><td className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">Total com forma informada</td><td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(sales.salesWithPaymentInfo)}</td><td /></tr></tfoot>
+        </table>
+      )}
+
+      {/* Vendas do mês */}
+      <table className="w-full border-collapse text-[9px]">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Data</th>
+            <th className="py-1 px-2">Filial</th>
+            <th className="py-1 px-2">Operador</th>
+            <th className="py-1 px-1 text-center">Pneus</th>
+            <th className="py-1 px-1 text-right">Venda</th>
+            <th className="py-1 px-2">Formas de pagamento</th>
+            <th className="py-1 px-1 text-right">Imposto</th>
+            <th className="py-1 px-1 text-right">Taxa</th>
+            <th className="py-1 px-1 text-right">Líquido</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sales.list.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhuma venda no mês {monthLabel(month)}.</td></tr>
+          ) : sales.list.map((s, i) => {
+            const pays = sanitizePayments((s as any).payments);
+            const calc = calcSale(s.amount, pays, assumptions);
+            return (
+              <tr key={s.key} className={i % 2 ? "bg-slate-50" : ""}>
+                <td className="py-1 px-2 whitespace-nowrap">{new Date(s.millis).toLocaleDateString("pt-BR")}</td>
+                <td className="py-1 px-2">{s.company}</td>
+                <td className="py-1 px-2">{s.operator}</td>
+                <td className="py-1 px-1 text-center">{s.units}</td>
+                <td className="py-1 px-1 text-right font-mono">{fmtMoney(s.amount)}</td>
+                <td className="py-1 px-2">
+                  {pays.length === 0 ? <span className="text-slate-400 italic">não informada</span> :
+                    pays.map((p) => `${PAYMENT_METHOD_LABEL[p.method] || p.method} ${fmtMoney(p.amount)}`).join(" + ")}
+                  {calc.hasPaymentInfo && !calc.paymentsCoverSale && <span className="text-amber-700"> (não fecha o total)</span>}
+                </td>
+                <td className="py-1 px-1 text-right font-mono">−{fmtMoney(calc.taxAmount)}</td>
+                <td className="py-1 px-1 text-right font-mono">{calc.feeAmount === null ? "—" : `−${fmtMoney(calc.feeAmount)}`}</td>
+                <td className="py-1 px-1 text-right font-mono font-black">{calc.netAmount === null ? "—" : fmtMoney(calc.netAmount)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+        <tfoot>
+          <tr className="bg-slate-100 font-black border-t-2 border-slate-900">
+            <td colSpan={4} className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">Total</td>
+            <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(sales.totalSales)}</td>
+            <td />
+            <td className="py-1.5 px-1 text-right font-mono text-[8px]">−{fmtMoney(sales.totalTax)}</td>
+            <td className="py-1.5 px-1 text-right font-mono text-[8px]">−{fmtMoney(sales.totalFees)}</td>
+            <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(sales.totalSales - sales.totalTax - sales.totalFees)}</td>
+          </tr>
+        </tfoot>
+      </table>
+      {sales.operationsNotCovering > 0 && (
+        <p className="mt-2 text-[8px] font-semibold text-amber-700">
+          {sales.operationsNotCovering} venda(s) com forma de pagamento registrada cuja soma não fecha o total da venda — taxa calculada sobre o valor registrado em cada forma.
+        </p>
+      )}
+    </>
+  );
+}
+
+function SummaryCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-2.5">
+      <div className="text-[8px] font-black uppercase tracking-wider text-slate-500">{label}</div>
+      <div className="text-sm font-black font-mono text-slate-900 mt-0.5">{value}</div>
+      {sub && <div className="text-[8px] font-semibold text-slate-400 mt-0.5">{sub}</div>}
+    </div>
+  );
+}
+
+function PerOperatorSection({ rows, month, truncated }: {
+  rows: { uid: string; name: string; entradas: number; saidas: number; entradasValor: number; saidasValor: number; movimentos: number; vendasValor: number }[];
+  month: string; truncated?: boolean;
+}) {
+  return (
+    <>
+      {truncated && <TruncatedNote />}
+      <p className="text-[9px] font-semibold text-slate-500 mb-2">Um bloco por usuário/operador no mês {monthLabel(month)}. Movimento atribuído a quem abriu a operação (ou ao operador registrado).</p>
+      <table className="w-full border-collapse text-[9px]">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Usuário / operador</th>
+            <th className="py-1 px-1 text-center">Movimentos</th>
+            <th className="py-1 px-1 text-center">Entradas (un)</th>
+            <th className="py-1 px-1 text-center">Saídas (un)</th>
+            <th className="py-1 px-1 text-right">Valor entradas</th>
+            <th className="py-1 px-1 text-right">Valor saídas</th>
+            <th className="py-1 px-1 text-right">Vendas (valor)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhuma movimentação no mês.</td></tr>
+          ) : rows.map((r, i) => (
+            <tr key={r.uid} className={i % 2 ? "bg-slate-50" : ""}>
+              <td className="py-1 px-2 font-bold"><span className="inline-flex items-center gap-1"><User size={9} /> {r.name}</span></td>
+              <td className="py-1 px-1 text-center">{r.movimentos}</td>
+              <td className="py-1 px-1 text-center">{r.entradas}</td>
+              <td className="py-1 px-1 text-center">{r.saidas}</td>
+              <td className="py-1 px-1 text-right font-mono">{fmtMoney(r.entradasValor)}</td>
+              <td className="py-1 px-1 text-right font-mono">{fmtMoney(r.saidasValor)}</td>
+              <td className="py-1 px-1 text-right font-mono font-black">{fmtMoney(r.vendasValor)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr className="bg-slate-100 font-black border-t-2 border-slate-900">
+            <td className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">Total · {rows.length} usuário(s)</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{rows.reduce((a, r) => a + r.movimentos, 0)}</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{rows.reduce((a, r) => a + r.entradas, 0)}</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{rows.reduce((a, r) => a + r.saidas, 0)}</td>
+            <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(rows.reduce((a, r) => a + r.entradasValor, 0))}</td>
+            <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(rows.reduce((a, r) => a + r.saidasValor, 0))}</td>
+            <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(rows.reduce((a, r) => a + r.vendasValor, 0))}</td>
+          </tr>
+        </tfoot>
+      </table>
+    </>
+  );
+}
+
+function TruncatedNote() {
+  return (
+    <div className="mb-2 text-[8px] font-bold text-amber-700 border border-amber-300 bg-amber-50 rounded px-2 py-1">
+      ⚠ Há mais histórico no banco do que o carregado na tela: os totais cobrem só os movimentos carregados. Use "Carregar mais movimentos" antes de imprimir.
+    </div>
+  );
+}

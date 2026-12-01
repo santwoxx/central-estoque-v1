@@ -8,8 +8,10 @@ import {
   StockFlowPayload,
   StockFlowResult,
   TransferOrder,
-  TransferSyncResult
+  TransferSyncResult,
+  PaymentSplit
 } from "../types";
+import PaymentMethodsEditor from "./PaymentMethodsEditor";
 import { availableQuantity, exportToCSV, formatBRL, formatDate, isLowStock, matchesTireSize, QUICK_QTY, reservedQuantityOf, saleCashPrice, STOCK_FLOW_REASONS, toMillis } from "../utils";
 import ProductLineTabs, { usePersistentLineFilter } from "./ProductLineTabs";
 import { TireSpecBadges } from "./TireSpec";
@@ -154,6 +156,9 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
   const [partyDoc, setPartyDoc] = useState("");
   const [vehiclePlate, setVehiclePlate] = useState("");
   const [observation, setObservation] = useState("");
+  // Formas de pagamento da venda (saída "Venda") — alimenta as Premissas de
+  // cálculo do relatório mensal. Vazio = forma não informada.
+  const [payments, setPayments] = useState<PaymentSplit[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [flashId, setFlashId] = useState("");
@@ -312,6 +317,7 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
     setPartyDoc("");
     setVehiclePlate("");
     setObservation("");
+    setPayments([]);
     setError("");
     setReceipt(null);
   };
@@ -491,7 +497,11 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
         partyName: partyName.trim(),
         partyDoc: partyDoc.trim(),
         vehiclePlate: vehiclePlate.trim().toUpperCase(),
-        observation: observation.trim()
+        observation: observation.trim(),
+        // Só venda grava forma de pagamento; só as formas com valor > 0.
+        payments: mode === "SAIDA" && effectiveReason === "Venda"
+          ? payments.filter(p => p.amount > 0).map(p => ({ method: p.method, amount: Math.round(p.amount * 100) / 100 }))
+          : undefined
       });
       setReceipt(result);
       setCart([]);
@@ -2004,6 +2014,15 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
                       placeholder="Observação da operação (opcional)"
                       className={`w-full px-3 py-2 text-xs text-slate-800 bg-white border border-slate-200 rounded-xl outline-none focus:ring-4 transition-all font-semibold ${accent.ring}`}
                     />
+
+                    {!isEntrada && effectiveReason === "Venda" && (
+                      <PaymentMethodsEditor
+                        value={payments}
+                        onChange={setPayments}
+                        totalAmount={cartTotal}
+                        accentRingClass={accent.ring}
+                      />
+                    )}
 
                     {error && (
                       <div className="bg-red-50 text-red-700 p-3 rounded-xl text-xs font-bold border-l-4 border-red-500 flex items-start gap-2">

@@ -13,7 +13,6 @@ import { canEditProductPhotos } from "../utils/productPhotos";
 import ProductLineTabs, { usePersistentLineFilter } from "./ProductLineTabs";
 import { TireSpecBadges, TruckPositionFilter, countByPosition, positionOf, type PositionFilter } from "./TireSpec";
 import { countByLine, productLineOf, type LineFilter, type ProductLine } from "../utils/productLine";
-import { getActiveLineScope, inCargaScope } from "../utils/lineScope";
 
 interface UnifiedStockProps {
   items: StockItem[];
@@ -2669,13 +2668,13 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
                 </div>
               </div>
 
-              {/* Dados da compra: pneu de carga e acessório de caminhão (e sempre
-                  para quem atua só na linha de carga) — os mesmos de Cadastros. */}
-              {(getActiveLineScope() === "CARGA" ||
-                !!(newProductPurchaseDoc || newProductSupplier || newProductPurchaseNote) ||
-                inCargaScope({ size: newProductSize, brand: newProductBrand, model: newProductModel })) && (
-                <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-3 space-y-3">
-                  <p className="text-[10px] font-black text-amber-800 uppercase tracking-wider">Dados da compra</p>
+              {/* Dados da compra — os mesmos de Cadastros. Sempre à vista: em
+                  01/12/2026 o bloco só aparecia depois de digitar uma medida de
+                  carga, e quem abria a janela achava que os campos não existiam. */}
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-3 space-y-3">
+                  <p className="text-[10px] font-black text-amber-800 uppercase tracking-wider">
+                    Dados da compra <span className="font-bold normal-case tracking-normal text-amber-700/80">(opcional)</span>
+                  </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5">
@@ -2717,8 +2716,7 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
                   <p className="text-[10px] font-semibold text-amber-800/80">
                     Ficam no cadastro do pneu e na entrada do histórico (Entradas e Saídas).
                   </p>
-                </div>
-              )}
+              </div>
 
               <div className="border-t border-slate-100 pt-3">
                 <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">

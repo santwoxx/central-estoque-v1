@@ -172,6 +172,14 @@ export interface MovementLog {
   unitPrice?: number;       // Custo/preço unitário praticado na operação
   totalAmount?: number;     // unitPrice * quantidade do item
   reversalOf?: string;      // operationId estornado por este registro
+  // Formas de pagamento da venda (saída "Venda"), operação inteira. Ausente =
+  // venda sem forma de pagamento informada (antes deste campo existir).
+  payments?: PaymentSplit[];
+  // Quem pediu e quem aprovou uma baixa (fila de aprovação); gravado junto.
+  requestedByUid?: string;
+  requestedByName?: string;
+  approvedByUid?: string;
+  approvedByName?: string;
 
   // Registro recriado depois dos fatos pela regularização de transferências
   // (o pneu já tinha sido movimentado; só a linha do histórico faltava). O
@@ -190,6 +198,55 @@ export interface StockFlowItemInput {
   unitPrice?: number;
 }
 
+// ─────────────────────────────────────────────────────────────────
+// Forma de pagamento da venda
+//
+// O sistema não sabia COMO a venda foi paga — sem isso, as Premissas de
+// cálculo (imposto + taxa por forma de pagamento, média ponderada em vendas
+// com mais de uma forma) não tinham o que calcular. Uma venda pode ser
+// dividida em várias formas: cada PaymentSplit diz a forma e o valor pago
+// nela; a soma dos valores deve fechar o total da venda. O conjunto vale
+// para a operação inteira (não por pneu).
+// Vendas antigas não têm o campo: `payments` ausente = forma não informada.
+// ─────────────────────────────────────────────────────────────────
+export type PaymentMethod =
+  | "PIX_DINHEIRO"         // Pix / Dinheiro
+  | "CARTAO_CREDITO"       // Cartão de crédito
+  | "CARTAO_DEBITO"        // Cartão de débito
+  | "BOLETO_1X"
+  | "BOLETO_2X"
+  | "BOLETO_3X"
+  | "BOLETO_4X"
+  | "BOLETO_5X"
+  | "BOLETO_6X"
+  | "BOLETO_7X"
+  | "BOLETO_8X"
+  | "DUPLICATA_PROMISSORIA";
+
+export interface PaymentSplit {
+  method: PaymentMethod;
+  amount: number; // valor pago nesta forma (R$); somando as formas = total da venda
+}
+
+// Premissas de cálculo dos relatórios (imposto s/ venda + taxa por forma de
+// pagamento, em %). Valem para qualquer mês; valores padrão em
+// utils/calculationAssumptions.ts; padrão restaurado com "Restaurar padrão".
+export interface CalculationAssumptions {
+  impostoSobreVenda: number;
+  boleto1x: number;
+  boleto2x: number;
+  boleto3x: number;
+  boleto4x: number;
+  boleto5x: number;
+  boleto6x: number;
+  boleto7x: number;
+  boleto8x: number;
+  duplicataPromissoria: number;
+  cartaoCredito: number;
+  cartaoDebito: number;
+  pixDinheiro: number;
+}
+
 export interface StockFlowPayload {
   type: StockFlowType;
   items: StockFlowItemInput[];
@@ -199,6 +256,8 @@ export interface StockFlowPayload {
   partyDoc?: string;
   vehiclePlate?: string;
   observation?: string;
+  // Formas de pagamento da venda (só saída "Venda"). Ver PaymentSplit.
+  payments?: PaymentSplit[];
 }
 
 export interface StockFlowResultItem {
@@ -712,6 +771,8 @@ export interface StockExitRequest {
   partyDoc: string;
   vehiclePlate: string;
   observation: string;
+  // Formas de pagamento da venda (operação inteira). Ver PaymentSplit.
+  payments?: PaymentSplit[];
 
   status: StockExitStatus;
 
@@ -746,6 +807,8 @@ export interface StockExitPayload {
   partyDoc?: string;
   vehiclePlate?: string;
   observation?: string;
+  // Formas de pagamento da venda (saída "Venda"). Ver PaymentSplit.
+  payments?: PaymentSplit[];
 }
 
 // Retorno da abertura do pedido — alimenta a tela de "pedido enviado".
