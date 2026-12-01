@@ -6,6 +6,7 @@ import { isCostStaff } from "../utils/privateCosts";
 import {
   ASSUMPTION_LABELS,
   PAYMENT_METHOD_LABEL,
+  isItabunaPneusName,
   calcSale,
   loadAssumptions,
   restoreDefaultAssumptions,
@@ -48,7 +49,7 @@ const REPORT_KINDS: { kind: ReportKind; label: string; description: string }[] =
   { kind: "MOVIMENTACOES", label: "Movimentações", description: "Entradas e saídas do mês escolhido." },
   { kind: "INVENTARIO_VALORIZADO", label: "Inventário valorizado", description: "Saldo × preço (e × custo, quando você vê custo)." },
   { kind: "CRITICOS", label: "Estoque crítico / zerados", description: "Produtos abaixo do mínimo ou zerados." },
-  { kind: "VENDAS_MENSAL", label: "Vendas / Faturamento mensal", description: "Mês escolhido + Premissas de cálculo." },
+  { kind: "VENDAS_MENSAL", label: "Vendas / Faturamento mensal", description: "Só Itabuna Pneus · mês escolhido + Premissas de cálculo." },
   { kind: "POR_USUARIO", label: "Por usuário / operador", description: "Movimentações separadas por usuário no mês." }
 ];
 
@@ -252,10 +253,36 @@ export default function ReportsCenter({
   const opKeyOf = (m: MovementLog) => m.operationId || `solo:${m.id}`;
   const isReversedOp = (m: MovementLog) => reversedOperationKeys.has(opKeyOf(m));
 
+  // ── Premissas de cálculo aplicam-se APENAS à filial Itabuna Pneus ──
+  // (definida em utils/calculationAssumptions.ts; casa por nome da empresa.)
+  // (as outras empresas não usam este cálculo; demais relatórios seguem
+  // com o escopo de filial escolhido.) Reconhece pela empresa (id + nome).
+  const itabunaCompanyIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of companies) if (isItabunaPneusName(c.name)) set.add(c.id);
+    return set;
+  }, [companies]);
+
+  const hasItabunaPneus = itabunaCompanyIds.size > 0;
+
+  const isItabunaMovement = (m: MovementLog) =>
+    (!!m.companyId && itabunaCompanyIds.has(m.companyId)) || isItabunaPneusName(m.companyName);
+
+  // Vendas da Itabuna Pneus no mês (ignora o seletor de filial: este cálculo
+  // é só desta empresa; reversões fora; só o que já carregou na tela).
+  const itabunaMonthSales = useMemo(() =>
+    movements.filter(m =>
+      inMonth(toMillis(m.timestamp), month) &&
+      !m.reversalOf &&
+      isItabunaMovement(m)
+    ),
+    [movements, month, itabunaCompanyIds]
+  );
+
   // ── Vendas / Faturamento mensal ──
   const sales = useMemo(() => {
     const byOp = new Map<string, { key: string; millis: number; company: string; operatorUid: string; operator: string; amount: number; payments?: any; units: number }>();
-    for (const m of scopedMonthMovements) {
+    for (const m of itabunaMonthSales) {   // SÓ Itabuna Pneus — as outras filiais não usam este cálculo
       if (m.type !== "SAIDA") continue;
       if ((m.operationReason || "").trim() !== "Venda") continue;
       const key = m.operationId || `solo:${m.id}`;
@@ -316,7 +343,7 @@ export default function ReportsCenter({
       netOnSalesWithInfo: salesWithPaymentInfo - totalTax /* informativo */ ,
       saleCount: list.length
     };
-  }, [scopedMonthMovements, reversedOperationKeys, assumptions]);
+  }, [itabunaMonthSales, reversedOperationKeys, assumptions]);
 
   // ── Por usuário / operador ──
   const perOperator = useMemo(() => {
@@ -404,6 +431,9 @@ export default function ReportsCenter({
             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5 flex items-center gap-1">
               <Store size={11} /> Filial(is) {!isAdmin && !user.companyId ? "" : isAdmin ? "(você escolhe)" : "(sua loja)"}
             </label>
+            {kind === "VENDAS_MENSAL" && (
+              <p className="text-[9px] font-semibold text-slate-400 mb-1">Vendas/Faturamento usa <b>só Itabuna Pneus</b>, ignore a seleção de filial.</p>
+            )}
             <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-1.5 border border-slate-200 rounded-xl bg-slate-50/50">
               {companies.map(c => {
                 const own = !isAdmin && user.companyId === c.id;
@@ -451,10 +481,15 @@ export default function ReportsCenter({
             className="w-full flex items-center justify-between gap-2 cursor-pointer"
           >
             <div className="text-left">
-              <h3 className="text-xs font-black text-amber-900 uppercase tracking-wider">Premissas de cálculo</h3>
+              <h3 className="text-xs font-black text-amber-900 uppercase tracking-wider">Premissas de cálculo <span className="font-bold normal-case tracking-normal text-amber-700/80">· só Itabuna Pneus</span></h3>
               <p className="text-[10px] font-semibold text-amber-800/70 mt-0.5">
-                Valem para qualquer mês. Alterar um valor recalcula o relatório. Venda com mais de uma forma de pagamento usa a média das taxas ponderada pelo valor de cada forma.
+                Este cálculo (imposto + taxa por forma de pagamento) aplica-se <b>apenas à filial Itabuna Pneus</b>; as outras empresas não usam. Valem para qualquer mês. Alterar um valor recalcula o relatório. Venda com mais de uma forma de pagamento usa a média das taxas ponderada pelo valor de cada forma.
               </p>
+              {!hasItabunaPneus && (
+                <p className="text-[10px] font-bold text-amber-900 bg-amber-100 border border-amber-300 rounded px-2 py-1">
+                  Nenhuma filial chamada "Itabuna Pneus" está cadastrada/visível — não há venda desta empresa para calcular. As premissas ficam prontas, mas sem dado não há resultado (não inventamos).
+                </p>
+              )}
             </div>
             {showAssumptions ? <ChevronUp size={16} className="text-amber-700" /> : <ChevronDown size={16} className="text-amber-700" />}
           </button>
@@ -510,7 +545,7 @@ export default function ReportsCenter({
             </div>
           </div>
           <div className="mt-2 text-[10px] font-bold uppercase tracking-wide text-slate-700">
-            <span className="inline-flex items-center gap-1"><Store size={10} /> {companyLine}</span>
+            <span className="inline-flex items-center gap-1"><Store size={10} /> {kind === "VENDAS_MENSAL" ? "ITABUNA PNEUS" : companyLine}</span>
             {showMonth && <span className="ml-3 inline-flex items-center gap-1"><CalendarDays size={10} /> Mês: {monthLabel(month)}</span>}
           </div>
         </div>

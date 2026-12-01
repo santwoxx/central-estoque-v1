@@ -54,6 +54,16 @@ export const ASSUMPTION_LABELS: { key: keyof CalculationAssumptions; label: stri
   { key: "pixDinheiro", label: "Pix / Dinheiro (%)" }
 ];
 
+// ── Filial alvo ──
+// As Premissas de cálculo e o relatório de Vendas/Faturamento mensal com
+// este cálculo aplicam-se APENAS à filial Itabuna Pneus. As outras empresas
+// não usam este cálculo. Casa por nome (sem depender de id fixo no código).
+export const ITABUNA_PNEUS_COMPANY_RE = /itabuna\s*pneus/i;
+export const ITABUNA_PNEUS_LABEL = "Itabuna Pneus";
+export function isItabunaPneusName(name?: string | null): boolean {
+  return !!name && ITABUNA_PNEUS_COMPANY_RE.test(name);
+}
+
 // ── Formas de pagamento ──
 
 export const PAYMENT_METHODS: { method: PaymentMethod; label: string; assumptionKey: keyof CalculationAssumptions }[] = [
