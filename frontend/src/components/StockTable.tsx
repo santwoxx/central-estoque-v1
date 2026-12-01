@@ -568,7 +568,7 @@ export default function StockTable({
         <p className="text-[11px] font-black uppercase tracking-wide text-amber-800">
           Dados da compra <span className="font-bold normal-case tracking-normal text-amber-700/80">(opcional)</span>
         </p>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Nº do pedido ou NF</label>
             <input
@@ -629,7 +629,7 @@ export default function StockTable({
         {line === "CARGA" && (
           <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-3 space-y-3">
             <p className="text-[10px] font-black uppercase tracking-widest text-sky-800">Ficha do pneu de carga</p>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Posição</label>
                 <select value={formPosition} onChange={(e) => setFormPosition(e.target.value as TruckPosition | "")} className={`${fieldClass} cursor-pointer`}>
@@ -735,7 +735,7 @@ export default function StockTable({
   const renderLineAndMinStock = () => {
     const detected = detectProductLine({ size: formSize, brand: formBrand, model: formModel, description: formDescription });
     return (
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1">Linha</label>
           <select
@@ -2606,8 +2606,8 @@ export default function StockTable({
 
       {/* MODAL: ADD PRODUCT MANUAL */}
       {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-lg w-full max-w-md p-6 border border-slate-200 shadow-2xl animate-scaleUp overflow-y-auto max-h-[90vh]">
+        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-2xl sm:rounded-2xl w-full max-w-md p-4 sm:p-6 border border-slate-200 shadow-2xl animate-scaleUp overflow-y-auto max-h-[95vh] sm:max-h-[90vh]">
             <div className="flex items-center justify-between border-b border-slate-105 pb-3">
               <h3 className="text-lg font-bold text-slate-900">Cadastrar Novo Produto</h3>
               <button onClick={() => setShowAddModal(false)} className="p-1 text-slate-400 hover:text-slate-900 rounded">
@@ -2622,7 +2622,7 @@ export default function StockTable({
             )}
 
             <form onSubmit={handleSaveAdd} className="mt-4 space-y-3 font-sans text-sm">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Identificador / SKU *</label>
                   <input
@@ -2646,7 +2646,7 @@ export default function StockTable({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Modelo / Nome *</label>
                   <input
@@ -2673,11 +2673,19 @@ export default function StockTable({
 
               {renderLineAndMinStock()}
 
-              {renderTireSpecFields()}
+              {/* Ficha técnica recolhida: no celular a janela não vira uma lista interminável */}
+              <details className="rounded-lg border border-slate-200 bg-slate-50/60 open:bg-white">
+                <summary className="cursor-pointer select-none px-3 py-2 text-[11px] font-black uppercase tracking-wider text-slate-700">
+                  Ficha técnica <span className="font-semibold normal-case tracking-normal text-slate-400">(opcional — abrir)</span>
+                </summary>
+                <div className="px-3 pb-3 pt-1">
+                  {renderTireSpecFields()}
+                </div>
+              </details>
 
               {renderPurchaseFields("add")}
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Estoque Inicial *</label>
                   <input
@@ -2703,7 +2711,7 @@ export default function StockTable({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-emerald-700 mb-1">À Vista (R$)</label>
                   <input
@@ -2822,7 +2830,7 @@ export default function StockTable({
             <form onSubmit={handleSaveEdit} className="mt-4 space-y-3 font-sans text-sm">
               
               {/* Core Attributes */}
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Marca</label>
                   <input
@@ -2845,7 +2853,7 @@ export default function StockTable({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Medida</label>
                   <input
@@ -2875,7 +2883,7 @@ export default function StockTable({
 
               {renderPurchaseFields("edit")}
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-emerald-700 mb-1">À Vista (R$)</label>
                   <input
@@ -2924,7 +2932,7 @@ export default function StockTable({
                   <Activity size={14} className="text-blue-600" /> Movimentar Estoque
                 </span>
 
-                <div className="grid grid-cols-2 gap-3 items-center">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-500 mb-0.5">Qtd Atual: <strong className="text-slate-900 font-bold">{editingItem.quantity} un</strong></label>
                     <input
@@ -3277,7 +3285,7 @@ export default function StockTable({
                         className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-gold-500/20 focus:border-gold-500 bg-white text-slate-900 font-semibold"
                       />
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-[10px] font-bold text-slate-700 uppercase tracking-wide mb-0.5">CPF / CNPJ</label>
                         <input

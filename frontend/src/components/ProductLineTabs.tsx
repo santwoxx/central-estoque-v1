@@ -73,13 +73,31 @@ export default function ProductLineTabs({
   ];
 
   return (
-    <div
-      role="tablist"
-      aria-label="Linha de produto"
-      className={`no-scrollbar flex max-w-full items-stretch gap-1 overflow-x-auto rounded-xl border p-1 ${
-        dark ? "border-white/15 bg-white/10" : "border-slate-200 bg-slate-100"
-      } ${className}`}
-    >
+    <>
+      {/* Celular: seletor compacto em vez de uma lista de abas que rola sem fim */}
+      <div className={`w-full md:hidden ${className}`}>
+        <select
+          aria-label="Linha de produto"
+          value={value}
+          onChange={e => onChange(e.target.value as LineFilter)}
+          className={`w-full rounded-xl border px-3 py-2 text-[11px] font-black uppercase tracking-wider outline-none ${
+            dark ? "border-white/15 bg-slate-800 text-white" : "border-slate-200 bg-slate-100 text-slate-800"
+          }`}
+        >
+          {tabs.map(tab => (
+            <option key={tab.id} value={tab.id}>{tab.label} ({counts[tab.id]})</option>
+          ))}
+        </select>
+      </div>
+
+      {/* Tela maior: abas com rolagem horizontal (snap) */}
+      <div
+        role="tablist"
+        aria-label="Linha de produto"
+        className={`no-scrollbar hidden max-w-full items-stretch gap-1 overflow-x-auto rounded-xl border p-1 snap-x md:flex ${
+          dark ? "border-white/15 bg-white/10" : "border-slate-200 bg-slate-100"
+        } ${className}`}
+      >
       {tabs.map(tab => {
         const Icon = ICONS[tab.id];
         const active = value === tab.id;
@@ -121,6 +139,7 @@ export default function ProductLineTabs({
           </button>
         );
       })}
-    </div>
+      </div>
+    </>
   );
 }
