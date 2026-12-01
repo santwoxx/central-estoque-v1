@@ -11,6 +11,7 @@ import ProductLineTabs, { usePersistentLineFilter } from "./ProductLineTabs";
 import { TireSpecBadges, TruckPositionFilter, countByPosition, positionOf, type PositionFilter } from "./TireSpec";
 import { positionLabel } from "../utils/tireSpec";
 import { countByLine, lineLabel, productLineOf, type LineFilter, type ProductLine } from "../utils/productLine";
+import { inLineScope, type LineScope } from "../utils/lineScope";
 
 interface ConsolidatedItem {
   sku: string;
@@ -51,6 +52,8 @@ interface PublicStockProps {
   // Ausente na rota pública (consulta sem login): sem usuário, a tela é só
   // catálogo. Com um vendedor logado, cada loja ganha o botão de reservar.
   user?: { uid: string; displayName: string; role: string; companyId?: string; companyName?: string };
+  // Linha de atuação de quem está logado (utils/lineScope.ts). "" = todas.
+  lineScope?: LineScope;
   onCreateTransfer?: (data: any) => Promise<void>;
   // Recado de compra para o dono da loja: o pneu que o cliente pediu e o
   // catálogo não tem. Ausente na rota pública, pela mesma razão do de cima.
@@ -67,7 +70,7 @@ interface PublicStockProps {
   }) => Promise<void>;
 }
 
-export default function PublicStock({ user, onCreateTransfer, onCreateSuggestion }: PublicStockProps = {}) {
+export default function PublicStock({ user, lineScope = "", onCreateTransfer, onCreateSuggestion }: PublicStockProps = {}) {
   const [stock, setStock] = useState<StockItem[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loading, setLoading] = useState(true);
@@ -374,7 +377,11 @@ export default function PublicStock({ user, onCreateTransfer, onCreateSuggestion
   const consolidatedItems = useMemo(() => {
     const map = new Map<string, ConsolidatedItem>();
 
-    stock.forEach(item => {
+    // Vendedor de uma linha só (ex.: loja de carga) vê só a linha dele.
+    // Na consulta pública não há linha: vale tudo.
+    const scopedStock = lineScope ? stock.filter(item => inLineScope(item, lineScope)) : stock;
+
+    scopedStock.forEach(item => {
       const key = item.sku;
       if (!map.has(key)) {
         map.set(key, {
@@ -439,7 +446,7 @@ export default function PublicStock({ user, onCreateTransfer, onCreateSuggestion
         return { ...item, cheapestDoc, priceVaries, hasPromo };
       })
       .sort((a, b) => a.sku.localeCompare(b.sku));
-  }, [stock, companies, showReserved, today]);
+  }, [stock, companies, showReserved, today, lineScope]);
 
   const promoCount = useMemo(() => consolidatedItems.filter(i => i.hasPromo).length, [consolidatedItems]);
 

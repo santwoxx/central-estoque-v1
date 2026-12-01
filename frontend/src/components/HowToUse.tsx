@@ -227,6 +227,14 @@ export default function HowToUse() {
                 <li>
                   A aba escolhida fica guardada no aparelho: quem trabalha só com caminhão abre o sistema e já cai na aba Carga.
                 </li>
+                <li>
+                  <strong className="text-slate-900">Linha de atuação de cada usuário.</strong> Em Operadores e Senhas, o administrador
+                  escolhe se o acesso vê <strong className="text-slate-900">todas as linhas</strong>,{" "}
+                  <strong className="text-slate-900">só Carga</strong> (pneu de caminhão, ônibus e van e também câmara, protetor e roda de
+                  caminhão) ou <strong className="text-slate-900">só Passeio e as demais</strong> (tudo, menos carga). Quem é de uma linha
+                  só não vê a outra em tela nenhuma: estoque, cadastros, entradas e saídas, transferências, reservas, relatórios, painel e
+                  avisos. Os vendedores cadastrados pelo dono entram na mesma linha dele.
+                </li>
               </ul>
               <h4 className="text-sm font-black text-slate-900 pt-2">Ficha do pneu de carga</h4>
               <p>

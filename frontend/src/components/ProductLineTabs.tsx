@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Car, LayoutGrid, Tractor, Truck, Wrench } from "lucide-react";
 import { isProductLine, PRODUCT_LINES, type LineFilter } from "../utils/productLine";
+import { getActiveLineScope, lineFilterAllowed } from "../utils/lineScope";
 
 // ─────────────────────────────────────────────────────────────────
 // Abas de linha: Todos | Passeio | Carga | Agrícola e Industrial | Acessórios
@@ -20,13 +21,16 @@ const ICONS: Record<LineFilter, React.ComponentType<{ size?: number; className?:
 };
 
 // A aba escolhida fica guardada no aparelho, uma por tela: quem trabalha com
-// caminhão abre o sistema e já cai na aba Carga.
+// caminhão abre o sistema e já cai na aba Carga. Aba guardada que não existe na
+// linha de atuação de quem entrou (o computador da loja ficou em "Passeio" com
+// outra pessoa) volta para "Todos" — senão a lista abriria vazia sem explicação.
 export function usePersistentLineFilter(screen: string): [LineFilter, (value: LineFilter) => void] {
   const key = `cs.linha.${screen}`;
   const [value, setValue] = useState<LineFilter>(() => {
     try {
       const saved = localStorage.getItem(key);
-      return saved === "ALL" || isProductLine(saved) ? (saved as LineFilter) : "ALL";
+      const filter: LineFilter = saved === "ALL" || isProductLine(saved) ? (saved as LineFilter) : "ALL";
+      return lineFilterAllowed(filter, getActiveLineScope()) ? filter : "ALL";
     } catch {
       return "ALL";
     }

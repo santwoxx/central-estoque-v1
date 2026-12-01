@@ -147,6 +147,7 @@ import {
 } from "lucide-react";
 import SidebarNav, { NAV_TAB_GROUP, type NavGroupId } from "./components/SidebarNav";
 import { findTransferSource, missingTransferFields, needsTransferRepair, transferredFields } from "./utils/transferValues";
+import { inLineScope, lineScopeShort, normalizeLineScope, setActiveLineScope, type LineScope } from "./utils/lineScope";
 import {
   deletePrivateCosts,
   holdAfterFailure,
@@ -299,6 +300,8 @@ type SessionUser = {
   companyId?: string;
   companyName?: string;
   credentialId?: string;
+  // Linha de atuação (utils/lineScope.ts). Vem da credencial, como papel e loja.
+  lineScope?: LineScope;
 };
 
 async function resolveSessionProfile(firebaseUser: {
@@ -345,22 +348,28 @@ async function resolveSessionProfile(firebaseUser: {
   // porque ela copia a credencial (users/{uid}: role e companyId tem que ser
   // identicos aos da credencial apontada por credentialId).
   const credentialId = String(profile?.credentialId || "");
+  // Linha de atuação lida da credencial (a fonte). Sem rede, vale a cópia em
+  // users/{uid}. Não é trava de acesso — ver utils/lineScope.ts.
+  let credLineScope: LineScope | null = null;
   if (credentialId) {
     try {
       const credSnap = await getDocFromServer(doc(db, "custom_credentials", credentialId));
       if (credSnap.exists()) {
         const cred: any = credSnap.data();
+        credLineScope = normalizeLineScope(cred.lineScope);
         const fromCred = {
           role: cred.role || "user",
           displayName: cred.displayName || profile.displayName || "",
           companyId: cred.companyId || "",
-          companyName: cred.companyName || ""
+          companyName: cred.companyName || "",
+          lineScope: credLineScope
         };
         const changed =
           fromCred.role !== (profile.role || "") ||
           fromCred.companyId !== (profile.companyId || "") ||
           fromCred.companyName !== (profile.companyName || "") ||
-          fromCred.displayName !== (profile.displayName || "");
+          fromCred.displayName !== (profile.displayName || "") ||
+          fromCred.lineScope !== normalizeLineScope(profile.lineScope);
 
         if (changed) {
           const synced = { ...profile, ...fromCred, credentialId, updatedAt: new Date() };
@@ -393,7 +402,9 @@ async function resolveSessionProfile(firebaseUser: {
     role,
     companyId: profile?.companyId || "",
     companyName: profile?.companyName || "",
-    credentialId: profile?.credentialId || ""
+    credentialId: profile?.credentialId || "",
+    // Administrador por e-mail não tem credencial: vê todas as linhas.
+    lineScope: credLineScope ?? normalizeLineScope(profile?.lineScope)
   };
 }
 
@@ -401,7 +412,7 @@ async function resolveSessionProfile(firebaseUser: {
 export default function App() {
   // As rotas públicas (/consulta e /assinar) são decididas em main.tsx, antes
   // de este arquivo ser baixado — o App só é carregado para o sistema com login.
-  const [user, setUser] = useState<{ uid: string; email: string; displayName: string; role: UserRole; companyId?: string; companyName?: string; credentialId?: string } | null>(null);
+  const [user, setUser] = useState<{ uid: string; email: string; displayName: string; role: UserRole; companyId?: string; companyName?: string; credentialId?: string; lineScope?: LineScope } | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [kpiCompanyId, setKpiCompanyId] = useState<string>("ALL");
   
@@ -424,6 +435,29 @@ export default function App() {
   const [movementsTruncated, setMovementsTruncated] = useState(false);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loadingData, setLoadingData] = useState(false);
+
+  // ── Linha de atuação do usuário (utils/lineScope.ts) ────────────────
+  // Quem atua numa linha só — a loja de carga, por exemplo — vê só ela em todas
+  // as telas. As AÇÕES (vender, transferir, sincronizar) continuam usando o
+  // `stock` inteiro; daqui saem só as listas que as telas mostram.
+  const lineScope: LineScope = normalizeLineScope(user?.lineScope);
+  // As abas de linha guardadas no aparelho leem isto ao abrir (ProductLineTabs).
+  setActiveLineScope(lineScope);
+  const stockById: Map<string, StockItem> = useMemo(() => new Map(stock.map(item => [item.id, item])), [stock]);
+  // Um item de movimento/pedido está na linha de quem vê? Pelo PRODUTO (que pode
+  // ter a linha escolhida na ficha); sem o produto, pela medida do próprio item.
+  const refInScope = (
+    stockItemId: string | undefined,
+    fallback: { size?: string; brand?: string; model?: string; description?: string }
+  ) => !lineScope || inLineScope((stockItemId && stockById.get(stockItemId)) || fallback, lineScope);
+  const visibleStock: StockItem[] = useMemo(
+    () => (lineScope ? stock.filter(item => inLineScope(item, lineScope)) : stock),
+    [stock, lineScope]
+  );
+  const visibleMovements: MovementLog[] = useMemo(
+    () => (lineScope ? movements.filter(m => refInScope(m.stockItemId, m)) : movements),
+    [movements, lineScope, stockById]
+  );
 
   // Inter-company Transfer Orders State (raw per-query arrays, merged below)
   const [transfersAsSource, setTransfersAsSource] = useState<TransferOrder[]>([]);
@@ -774,12 +808,13 @@ export default function App() {
     if (!user || (user.role !== "admin" && user.role !== "alimentador")) return [];
     return stock
       .filter(item => needsTransferRepair(item) && (user.role === "admin" || item.companyId === user.companyId))
+      .filter(item => inLineScope(item, lineScope))
       .map(item => {
         const source = findTransferSource(item, stock);
         return { item, source, fields: source ? missingTransferFields(item, source) : {} };
       })
       .filter(repair => repair.source && Object.keys(repair.fields).length > 0);
-  }, [stock, user]);
+  }, [stock, user, lineScope]);
   const transferRepairList: { item: StockItem; source: StockItem | null; fields: Record<string, unknown> }[] = transferRepairs;
   const [repairingTransfersState, setRepairingTransfers] = useState(false);
   const repairingTransfers: boolean = repairingTransfersState;
@@ -1186,11 +1221,18 @@ export default function App() {
     });
   }, [exitsQueue, exitsMine, exitsHistory]);
 
+  // Os pedidos de baixa que esta pessoa vê (linha de atuação): um pedido entra
+  // se tiver ao menos um pneu da linha dela.
+  const visibleStockExits: StockExitRequest[] = useMemo(
+    () => (lineScope ? stockExits.filter(e => (e.items || []).some(i => refInScope(i.stockItemId, i))) : stockExits),
+    [stockExits, lineScope, stockById]
+  );
+
   // Quantos pedidos ESTE usuário pode decidir agora. Alimenta o número vermelho
   // na aba — sem ele a fila é uma tela que ninguém lembra de abrir.
   const pendingExitCount = useMemo(
-    () => stockExits.filter(e => canReviewStockExit(e, user)).length,
-    [stockExits, user]
+    () => visibleStockExits.filter(e => canReviewStockExit(e, user)).length,
+    [visibleStockExits, user]
   );
 
   // ── Sugestões de compra ────────────────────────────────────────────
@@ -1247,11 +1289,18 @@ export default function App() {
     });
   }, [transfersAsSource, transfersAsDestination, transfersAsRequester]);
 
+  // Transferências e reservas que esta pessoa vê (linha de atuação). As ações
+  // continuam procurando em `transfers` inteiro.
+  const visibleTransfers: TransferOrder[] = useMemo(
+    () => (lineScope ? transfers.filter(t => (t.items || []).some(i => refInScope(i.sourceStockItemId, i))) : transfers),
+    [transfers, lineScope, stockById]
+  );
+
   // Toda a vida de uma reserva de cliente, em qualquer fase — inclusive depois de
   // ela virar transferência entre filiais. Alimenta a aba Reservas.
   const reservations = useMemo(
-    () => transfers.filter(t => isReservationOrder(t)),
-    [transfers]
+    () => visibleTransfers.filter(t => isReservationOrder(t)),
+    [visibleTransfers]
   );
 
   // O que a aba TRANSFERÊNCIAS pode ver. Reserva é reserva e transferência é
@@ -1270,8 +1319,8 @@ export default function App() {
   // aparecendo em Reservas também, porque é lá que o vendedor acompanha o pneu
   // do cliente dele; cada aba mostra a sua metade.
   const stockTransfers = useMemo(
-    () => transfers.filter(t => !isCustomerReservation(t)),
-    [transfers]
+    () => visibleTransfers.filter(t => !isCustomerReservation(t)),
+    [visibleTransfers]
   );
 
   // Selo do menu: quantas reservas dependem de uma decisão de QUEM ESTÁ LOGADO.
@@ -1306,22 +1355,25 @@ export default function App() {
   // (everyone can read all stock so alimentadores can check other filiais before
   // requesting a transfer — see the stock query above). Admins/vendedores (global
   // viewers) keep seeing everything here too, matching their existing scope.
+  // Também já respeita a linha de atuação (`visibleStock`).
   const ownScopedStock = useMemo(() => {
     if (!user) return [];
     const isGlobalViewer = user.role === "admin" || user.role === "vendedor" || !user.companyId;
-    return isGlobalViewer ? stock : stock.filter(item => item.companyId === user.companyId);
-  }, [stock, user]);
+    return isGlobalViewer ? visibleStock : visibleStock.filter(item => item.companyId === user.companyId);
+  }, [visibleStock, user]);
 
   // Notification Center: derives the bell feed from the real-time transfer/stock
   // streams above (new transfer requests, dispatch/receipt signatures, cancellations,
   // low/zero stock). See hooks/useAppNotifications.ts for the diffing + persistence logic.
+  // Avisos só da linha de atuação: quem é da carga não recebe "estoque baixo"
+  // de pneu de passeio.
   const { notifications, unreadCount, markAllAsRead, markAsRead } = useAppNotifications(
     user,
-    transfers,
+    visibleTransfers,
     transfersReady,
-    stock,
+    visibleStock,
     !loadingData,
-    stockExits,
+    visibleStockExits,
     stockExitsReady
   );
 
@@ -1344,9 +1396,14 @@ export default function App() {
 
   // Selo do menu: sugestões ainda sem desfecho. `suggestions` já chega filtrado
   // pela loja de quem está logado (ver o listener acima), então basta contar.
+  // Sugestões da linha de atuação (pela medida procurada).
+  const visibleSuggestions: Suggestion[] = useMemo(
+    () => (lineScope ? suggestions.filter(s => inLineScope(s, lineScope)) : suggestions),
+    [suggestions, lineScope]
+  );
   const pendingSuggestionsCount = useMemo(
-    () => suggestions.filter(s => s.status === "ABERTA").length,
-    [suggestions]
+    () => visibleSuggestions.filter(s => s.status === "ABERTA").length,
+    [visibleSuggestions]
   );
 
   // O vendedor só opera duas telas. Qualquer caminho que tente levá-lo a outra
@@ -5232,6 +5289,15 @@ export default function App() {
                     Dono da Empresa
                   </span>
                 )}
+                {/* Linha de atuação: quem vê uma linha só sabe por quê. */}
+                {lineScope && (
+                  <span
+                    className="ml-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[7px] font-black bg-amber-500/15 border border-amber-400/30 text-amber-300 uppercase tracking-wider"
+                    title="Este acesso vê só esta linha de produtos"
+                  >
+                    {lineScopeShort(lineScope)}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -5513,6 +5579,7 @@ export default function App() {
           {activeTab === "catalogo" && (
             <PublicStock
               user={user}
+              lineScope={lineScope}
               onCreateTransfer={handleCreateTransfer}
               onCreateSuggestion={handleCreateSuggestion}
             />
@@ -5527,8 +5594,8 @@ export default function App() {
                   Sincronizando estoque operacional em tempo real...
                 </div>
               )}
-              <UnifiedStock 
-                items={stock} 
+              <UnifiedStock
+                items={visibleStock}
                 user={user} 
                 companies={companies}
                 onUpdateItem={handleUpdateItem} 
@@ -5593,19 +5660,19 @@ export default function App() {
           )}
 
           {activeTab === "size-history" && user.role !== "vendedor" && (
-            <SizeHistory stock={stock} companies={companies} user={user} />
+            <SizeHistory stock={visibleStock} companies={companies} user={user} />
           )}
 
           {activeTab === "stock-flow" && (
             <StockFlow
-              stock={stock}
-              movements={movements}
+              stock={visibleStock}
+              movements={visibleMovements}
               movementsTruncated={movementsTruncated}
               onLoadMore={() => setMovementsLimit(prev => prev + MOVEMENTS_STEP)}
               loadingMore={loadingData}
               companies={companies}
               user={user}
-              transfers={transfers}
+              transfers={visibleTransfers}
               onRegister={handleRegisterStockFlow}
               onReverse={user.role === "admin" ? handleReverseStockFlowOperation : undefined}
               onSyncTransfers={
@@ -5627,7 +5694,7 @@ export default function App() {
 
           {activeTab === "reports" && (
             <MovementReports
-              logs={movements}
+              logs={visibleMovements}
               isAdmin={user.role === "admin"}
               onDeleteLog={handleDeleteMovementLog}
               onClearLogs={handleClearMovementLogs}
@@ -5639,8 +5706,8 @@ export default function App() {
 
           {activeTab === "analytics" && (
             <DashboardAnalytics
-              items={stock}
-              movements={movements}
+              items={visibleStock}
+              movements={visibleMovements}
               movementsTruncated={movementsTruncated}
               companies={companies}
               user={user}
@@ -5653,7 +5720,7 @@ export default function App() {
               // Pedidos de baixa em análise prendem pneu igual a uma reserva.
               // Sem isto, a pessoa via "reservado" no estoque e encontrava esta
               // tela vazia — a resposta não existia em lugar nenhum.
-              pendingExits={stockExits.filter(e => e.status === "PENDENTE")}
+              pendingExits={visibleStockExits.filter(e => e.status === "PENDENTE")}
               companies={companies}
               user={user}
               onConfirmSale={handleCompleteSale}
@@ -5662,14 +5729,14 @@ export default function App() {
               onCancel={handleCancelTransfer}
               onForceRelease={handleForceReleaseReservation}
               onDelete={handleDeleteTransfer}
-              stock={stock}
+              stock={visibleStock}
             />
           )}
 
           {activeTab === "exit-approvals" && user.role !== "vendedor" && (
             <ExitApprovals
-              exits={stockExits}
-              stock={stock}
+              exits={visibleStockExits}
+              stock={visibleStock}
               companies={companies}
               user={user}
               onApprove={handleApproveStockExit}
@@ -5680,7 +5747,7 @@ export default function App() {
 
           {activeTab === "suggestions" && canSeeSuggestions && (
             <Suggestions
-              suggestions={suggestions}
+              suggestions={visibleSuggestions}
               companies={companies}
               user={user}
               onResolve={handleResolveSuggestion}
@@ -5691,7 +5758,7 @@ export default function App() {
           {activeTab === "transfers" && (
             <TransferOrders
               transfers={stockTransfers}
-              stock={stock}
+              stock={visibleStock}
               companies={companies}
               user={user}
               onCreateTransfer={handleCreateTransfer}
@@ -5712,7 +5779,7 @@ export default function App() {
           {activeTab === "users-admin" && canManageUsers && (
             <UsersAdmin
               companies={companies}
-              currentUser={{ role: user.role, companyId: user.companyId, companyName: user.companyName }}
+              currentUser={{ role: user.role, companyId: user.companyId, companyName: user.companyName, lineScope }}
               stock={stock}
               costProtection={{
                 status: privateCostsStatus,

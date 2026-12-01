@@ -15,6 +15,7 @@ import {
 } from "firebase/firestore";
 import { db } from "../firebase";
 import { UserCredential, UserRole, Company, StockItem } from "../types";
+import { LINE_SCOPES, lineScopeShort, normalizeLineScope, type LineScope } from "../utils/lineScope";
 import {
   buildFullBackup,
   describeCounts,
@@ -59,7 +60,7 @@ interface UsersAdminProps {
   // a de outro dono, nem os painéis de empresas/backup — e as regras do Firestore
   // repetem cada um desses limites do lado do servidor, então esconder o botão
   // aqui é conveniência, não é a trava.
-  currentUser: { role: UserRole; companyId?: string; companyName?: string };
+  currentUser: { role: UserRole; companyId?: string; companyName?: string; lineScope?: LineScope };
 
   // Estoque completo, ja transmitido pelo App. Serve para UMA coisa aqui:
   // impedir que uma empresa com pneus cadastrados seja apagada (ver
@@ -79,6 +80,9 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
   const ownerCompanyId = currentUser.companyId || "";
   const ownerCompanyName =
     companies.find(c => c.id === ownerCompanyId)?.name || currentUser.companyName || "";
+  // O vendedor cadastrado pelo dono nasce na mesma linha de atuação dele (a
+  // loja de carga cadastra vendedores de carga).
+  const ownerLineScope: LineScope = normalizeLineScope(currentUser.lineScope);
   const [credentials, setCredentials] = useState<UserCredential[]>([]);
   const [loading, setLoading] = useState(true);
   // Uma leitura recusada pelo banco devolve lista vazia, que na tela é idêntica a
@@ -102,6 +106,9 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
   const [role, setRole] = useState<UserRole>(isAdminView ? "alimentador" : "vendedor");
   const [associatedEmail, setAssociatedEmail] = useState("");
   const [selectedCompanyId, setSelectedCompanyId] = useState("");
+  // Linha de atuação (utils/lineScope.ts). Sem os tipos do React, o tipo vai à mão.
+  const [formLineScopeState, setFormLineScope] = useState("");
+  const formLineScope: LineScope = normalizeLineScope(formLineScopeState);
 
   // Create Company state
   const [newCompanyName, setNewCompanyName] = useState("");
@@ -437,6 +444,7 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
           associatedEmail: data.associatedEmail || "",
           companyId: data.companyId || "",
           companyName: data.companyName || "",
+          lineScope: normalizeLineScope(data.lineScope),
           createdAt: data.createdAt
         });
       });
@@ -469,6 +477,7 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
     setRole(isAdminView ? "alimentador" : "vendedor");
     setAssociatedEmail("");
     setSelectedCompanyId(isAdminView ? "" : ownerCompanyId);
+    setFormLineScope(isAdminView ? "" : ownerLineScope);
     setFormError("");
     setSuccessMsg("");
     setShowModal(true);
@@ -483,6 +492,7 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
     setRole(cred.role);
     setAssociatedEmail(cred.associatedEmail);
     setSelectedCompanyId(cred.companyId || "");
+    setFormLineScope(cred.lineScope || "");
     setFormError("");
     setSuccessMsg("");
     setShowModal(true);
@@ -512,6 +522,8 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
     // e o Firestore recusa a gravação se chegarem diferentes disso.
     const effectiveRole: UserRole = isAdminView ? role : "vendedor";
     const effectiveCompanyId = isAdminView ? selectedCompanyId : ownerCompanyId;
+    // Administrador vê tudo sempre; o vendedor do dono herda a linha do dono.
+    const effectiveLineScope: LineScope = !isAdminView ? ownerLineScope : effectiveRole === "admin" ? "" : formLineScope;
 
     if (!isAdminView && !effectiveCompanyId) {
       setFormError(
@@ -563,6 +575,7 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
           associatedEmail: cleanEmail,
           companyId: effectiveCompanyId,
           companyName: resolvedCompanyName,
+          lineScope: effectiveLineScope,
           updatedAt: serverTimestamp()
         });
 
@@ -584,6 +597,7 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
           associatedEmail: cleanEmail,
           companyId: effectiveCompanyId,
           companyName: resolvedCompanyName,
+          lineScope: effectiveLineScope,
           createdAt: serverTimestamp()
         });
 
@@ -959,6 +973,14 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
                           ) : (
                             <span className="text-[9px] font-extrabold text-indigo-700 bg-indigo-50 border border-indigo-150 px-2 py-1 rounded-xl uppercase tracking-widest font-sans inline-block">
                               ★ Todas as Empresas
+                            </span>
+                          )}
+                          {cred.lineScope && (
+                            <span
+                              className="ml-1 inline-flex items-center px-2 py-1 rounded-xl text-[9px] font-black bg-amber-50 text-amber-800 border border-amber-200 uppercase tracking-wide"
+                              title="Linha de atuação deste acesso"
+                            >
+                              {lineScopeShort(cred.lineScope)}
                             </span>
                           )}
                         </td>
@@ -1540,7 +1562,41 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
                 <span className="text-[9px] text-slate-400 block mt-1.5 font-medium leading-relaxed">
                   Selecione a empresa à qual este operador pertence. Ele só poderá visualizar e lançar produtos para este estoque. Deixe em branco se desejar dar acesso a todas as empresas.
                 </span>
+                {role === "alimentador" && !selectedCompanyId && (
+                  <span className="mt-1.5 block rounded-lg border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] font-bold leading-relaxed text-amber-800">
+                    Dono da empresa sem loja não consegue gravar no estoque (entradas, saídas, cadastros). Escolha a loja dele.
+                  </span>
+                )}
               </div>
+              )}
+
+              {/* Linha de atuação (utils/lineScope.ts) */}
+              {isAdminView && role !== "admin" && (
+                <div>
+                  <label className="block text-[10px] font-black text-slate-550 uppercase tracking-widest mb-1.5 flex items-center gap-1">
+                    Linha de atuação
+                  </label>
+                  <select
+                    value={formLineScope}
+                    onChange={(e) => setFormLineScope(e.target.value)}
+                    className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-slate-200 rounded-xl outline-none focus:ring-4 focus:ring-gold-500/10 focus:border-gold-500 transition-all font-semibold"
+                  >
+                    {LINE_SCOPES.map(scope => (
+                      <option key={scope.value || "ALL"} value={scope.value}>
+                        {scope.label}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-[9px] text-slate-400 block mt-1.5 font-medium leading-relaxed">
+                    {LINE_SCOPES.find(scope => scope.value === formLineScope)?.hint}. Vale para todas as telas dele:
+                    estoque, cadastros, entradas e saídas, transferências, reservas, relatórios e avisos.
+                  </span>
+                </div>
+              )}
+              {!isAdminView && ownerLineScope && (
+                <span className="text-[9px] text-slate-500 block font-bold leading-relaxed">
+                  O vendedor entra na mesma linha da sua loja: {lineScopeShort(ownerLineScope).toLowerCase()}.
+                </span>
               )}
 
               {/* Field 6: System Access Role level selection slider */}

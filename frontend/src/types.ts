@@ -1,5 +1,6 @@
 import type { ProductLine } from "./utils/productLine";
 import type { TruckPosition, TubeType } from "./utils/tireSpec";
+import type { LineScope } from "./utils/lineScope";
 
 export type UserRole = "user" | "vendedor" | "alimentador" | "admin";
 
@@ -29,6 +30,9 @@ export interface UserCredential {
   associatedEmail: string;
   companyId?: string;
   companyName?: string;
+  // Linha de atuação (utils/lineScope.ts): "" = todas; "CARGA" = só a linha de
+  // carga e seus acessórios; "PASSEIO" = tudo menos carga. Ausente = todas.
+  lineScope?: LineScope;
   createdAt: any;
 }
 
