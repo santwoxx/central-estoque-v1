@@ -5,12 +5,10 @@ import { formatBRL, isLowStock, toMillis } from "../utils";
 import { isCostStaff } from "../utils/privateCosts";
 import {
   ASSUMPTION_LABELS,
+  DEFAULT_CALCULATION_ASSUMPTIONS,
   PAYMENT_METHOD_LABEL,
   isItabunaPneusName,
   calcSale,
-  loadAssumptions,
-  restoreDefaultAssumptions,
-  saveAssumptions,
   sanitizePayments
 } from "../utils/calculationAssumptions";
 
@@ -130,23 +128,24 @@ export default function ReportsCenter({
   const [companyIds, setCompanyIds] = useState<string[]>([]);
   const [generatedAt, setGeneratedAt] = useState<Date>(new Date());
 
-  // ── Premissas de cálculo (por usuário, neste navegador) ──
-  const [assumptions, setAssumptions] = useState<CalculationAssumptions>(() => loadAssumptions(user.uid));
+  // ── Premissas de cálculo ──
+  // Padrões versionados no código (DEFAULT_CALCULATION_ASSUMPTIONS), só Itabuna
+  // Pneus. Qualquer usuário abre um relatório da Itabuna e o cálculo FUNCIONA
+  // com os mesmos padrões. Editar recalcula SÓ o relatório aberto nesta sessão;
+  // NÃO grava no banco nem no navegador — quem recarregar, quem for outro
+  // usuário e quem redeployar (ex.: GitHub) volta sempre aos padrões do código.
+  // "Restaurar padrão" volta na hora. Padrão restaurado também após redeploy.
+  const [assumptions, setAssumptions] = useState<CalculationAssumptions>(() => ({ ...DEFAULT_CALCULATION_ASSUMPTIONS }));
   const [showAssumptions, setShowAssumptions] = useState(true);
 
   const updateAssumption = (key: keyof CalculationAssumptions, raw: string) => {
     const n = Number(raw.replace(",", "."));
     const value = Number.isFinite(n) && n >= 0 ? n : 0;
-    setAssumptions(prev => {
-      const next = { ...prev, [key]: value };
-      saveAssumptions(user.uid, next);
-      return next;
-    });
+    setAssumptions(prev => ({ ...prev, [key]: value }));
   };
 
   const restoreDefaults = () => {
-    const next = restoreDefaultAssumptions(user.uid);
-    setAssumptions(next);
+    setAssumptions({ ...DEFAULT_CALCULATION_ASSUMPTIONS });
   };
 
   // ── Escopo por usuário/filial (mesmo padrão do Estoque Unificado) ──
@@ -513,7 +512,7 @@ export default function ReportsCenter({
               </div>
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <p className="text-[9px] font-semibold text-amber-800/60">
-                  Padrões versionados no código (num redeploy fresco voltam a estes valores). Suas edições ficam neste navegador, por usuário.
+                  Padrões versionados no código. Qualquer usuário puxando um relatório da Itabuna Pneus usa os mesmos padrões. Suas edições valem só neste relatório aberto; recarregar, outro usuário ou <b>redeploy</b> volta aos padrões. "Restaurar padrão" volta na hora.
                 </p>
                 <button
                   type="button"
