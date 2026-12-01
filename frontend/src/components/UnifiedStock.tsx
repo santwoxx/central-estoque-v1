@@ -13,6 +13,7 @@ import { canEditProductPhotos } from "../utils/productPhotos";
 import ProductLineTabs, { usePersistentLineFilter } from "./ProductLineTabs";
 import { TireSpecBadges, TruckPositionFilter, countByPosition, positionOf, type PositionFilter } from "./TireSpec";
 import { countByLine, productLineOf, type LineFilter, type ProductLine } from "../utils/productLine";
+import { getActiveLineScope, inCargaScope } from "../utils/lineScope";
 
 interface UnifiedStockProps {
   items: StockItem[];
@@ -101,6 +102,11 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
   // mais caro numa loja corrige depois na ficha do produto (Cadastros e Ajustes).
   const [newProductPriceCost, setNewProductPriceCost] = useState("");
   const [newProductQuantities, setNewProductQuantities] = useState<Record<string, number>>({});
+  // Dados da compra (pneu de carga): pedido ou NF, fornecedor e observação —
+  // os mesmos do cadastro em Cadastros e Ajustes.
+  const [newProductPurchaseDoc, setNewProductPurchaseDoc] = useState("");
+  const [newProductSupplier, setNewProductSupplier] = useState("");
+  const [newProductPurchaseNote, setNewProductPurchaseNote] = useState("");
   const [addProductLoading, setAddProductLoading] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -855,6 +861,12 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
       if (!(costPrice > 0)) {
         throw new Error("Informe o preço de custo (quanto a loja pagou neste produto).");
       }
+      // Vão para o cadastro e para a entrada no histórico (App.handleAddItem).
+      const purchase = {
+        purchaseDoc: newProductPurchaseDoc.trim(),
+        supplier: newProductSupplier.trim(),
+        purchaseNote: newProductPurchaseNote.trim()
+      };
 
       // ── Mais de uma loja de uma vez ──────────────────────────────────
       // Em 20/10 o PNEU-8669 entrou com 16 un na Central Autocar E 16 na
@@ -895,6 +907,7 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
             notes: "Cadastrado via planilha geral",
             description: `${size} ${brand} ${model}`.trim(),
             imageUrl: "",
+            ...purchase,
             companyId: comp.id,
             companyName: comp.name
           });
@@ -920,6 +933,7 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
           notes: "Cadastrado com estoque zero",
           description: `${size} ${brand} ${model}`.trim(),
           imageUrl: "",
+          ...purchase,
           companyId: firstComp.id,
           companyName: firstComp.name
         });
@@ -936,6 +950,9 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
       setNewProductPriceInst("");
       setNewProductPriceCost("");
       setNewProductQuantities({});
+      setNewProductPurchaseDoc("");
+      setNewProductSupplier("");
+      setNewProductPurchaseNote("");
     } catch (err: any) {
       alert(err.message || "Erro ao adicionar produto.");
     } finally {
@@ -1158,6 +1175,12 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
           description: `${flowItem.size} ${flowItem.brand} ${flowItem.model}`.trim(),
           imageUrl: "",
           notes: `Entrada pela planilha unificada — ${flowEffectiveReason}`,
+          // A NF, o fornecedor e a observação digitados nesta entrada iam
+          // embora quando o pneu ainda não existia na loja: agora vão para o
+          // cadastro novo e para a entrada no histórico, como nas outras.
+          purchaseDoc: flowDocNumber.trim(),
+          supplier: flowPartyName.trim(),
+          purchaseNote: flowObservation.trim(),
           companyId: company.id,
           companyName: company.name
         });
@@ -2645,6 +2668,57 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
                   />
                 </div>
               </div>
+
+              {/* Dados da compra: pneu de carga e acessório de caminhão (e sempre
+                  para quem atua só na linha de carga) — os mesmos de Cadastros. */}
+              {(getActiveLineScope() === "CARGA" ||
+                !!(newProductPurchaseDoc || newProductSupplier || newProductPurchaseNote) ||
+                inCargaScope({ size: newProductSize, brand: newProductBrand, model: newProductModel })) && (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-3 space-y-3">
+                  <p className="text-[10px] font-black text-amber-800 uppercase tracking-wider">Dados da compra</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5">
+                        Nº do pedido ou NF
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ex: NF 12345 ou Pedido 778"
+                        value={newProductPurchaseDoc}
+                        onChange={(e) => setNewProductPurchaseDoc(e.target.value)}
+                        className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-amber-200 rounded-xl outline-none focus:ring-4 focus:ring-amber-500/10 focus:border-amber-500 transition-all font-semibold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5">
+                        Fornecedor
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Ex: distribuidora ou fábrica"
+                        value={newProductSupplier}
+                        onChange={(e) => setNewProductSupplier(e.target.value)}
+                        className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-amber-200 rounded-xl outline-none focus:ring-4 focus:ring-amber-500/10 focus:border-amber-500 transition-all font-semibold"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5">
+                      Observação
+                    </label>
+                    <textarea
+                      rows={2}
+                      placeholder="Ex: carcaça para recapar, DOT conferido na chegada, veio pela transportadora X"
+                      value={newProductPurchaseNote}
+                      onChange={(e) => setNewProductPurchaseNote(e.target.value)}
+                      className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-amber-200 rounded-xl outline-none focus:ring-4 focus:ring-amber-500/10 focus:border-amber-500 transition-all font-semibold"
+                    />
+                  </div>
+                  <p className="text-[10px] font-semibold text-amber-800/80">
+                    Ficam no cadastro do pneu e na entrada do histórico (Entradas e Saídas).
+                  </p>
+                </div>
+              )}
 
               <div className="border-t border-slate-100 pt-3">
                 <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">
