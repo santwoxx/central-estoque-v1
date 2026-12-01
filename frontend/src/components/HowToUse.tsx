@@ -251,6 +251,13 @@ export default function HowToUse() {
                 <li>
                   Os selos na lista mostram a posição, as lonas e "C/ câmara" (pneu que vende com câmara e protetor).
                 </li>
+                <li>
+                  <strong className="text-slate-900">Dados da compra.</strong> Ao cadastrar um pneu de carga (ou câmara, protetor e roda de
+                  caminhão) aparecem <strong className="text-slate-900">Nº do pedido ou NF</strong>,{" "}
+                  <strong className="text-slate-900">Fornecedor</strong> e <strong className="text-slate-900">Observação</strong>. Ficam no
+                  cadastro do pneu e na entrada do histórico, e a busca de Cadastros acha o pneu pela nota ou pelo fornecedor. Importando o
+                  XML da nota fiscal, o número da nota, o fornecedor e o custo de cada pneu vêm sozinhos.
+                </li>
               </ul>
               <h4 className="text-sm font-black text-slate-900 pt-2">DOT (data de fabricação)</h4>
               <p>

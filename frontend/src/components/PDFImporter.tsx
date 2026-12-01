@@ -17,6 +17,10 @@ interface ExtractedItem {
   notes: string;
   description?: string;
   imageUrl?: string;
+  // Da nota fiscal (NF-e): o que a loja pagou, o número da nota e o fornecedor.
+  costPrice?: number;
+  purchaseDoc?: string;
+  supplier?: string;
 }
 
 interface PDFImporterProps {
@@ -232,7 +236,10 @@ export default function PDFImporter({ onSaveImportedItems, companies, user }: PD
         price:     typeof item.price    === "number" ? item.price    : parseFloat(item.price)  || 0,
         notes:     item.notes    || "",
         description: item.description || `Importado via ${importMode === "text" ? "Texto" : getFileTypeLabel(file!)}`,
-        imageUrl:  item.imageUrl || ""
+        imageUrl:  item.imageUrl || "",
+        costPrice: Number(item.costPrice) || 0,
+        purchaseDoc: item.purchaseDoc || "",
+        supplier:  item.supplier || ""
       }));
 
       setExtractedItems(validated);
@@ -296,6 +303,10 @@ export default function PDFImporter({ onSaveImportedItems, companies, user }: PD
         sku:         (rest as any).sku || "",
         priceCash:   (rest as any).priceCash || price || 0,
         priceInstallment: (rest as any).priceInstallment || price || 0,
+        // Dados da compra vindos da nota fiscal (vazios nos outros formatos).
+        costPrice:   Number(rest.costPrice) || 0,
+        purchaseDoc: rest.purchaseDoc || "",
+        supplier:    rest.supplier || "",
       }));
 
       await onSaveImportedItems(itemsToSave);
@@ -548,6 +559,21 @@ export default function PDFImporter({ onSaveImportedItems, companies, user }: PD
               </span>
             )}
           </div>
+
+          {/* Nota fiscal: número, fornecedor e o aviso de custo x preço de venda */}
+          {(extractedItems[0]?.purchaseDoc || extractedItems[0]?.supplier) && (
+            <div className="bg-amber-50 rounded-xl p-3 border border-amber-200 text-xs text-amber-900 font-semibold leading-relaxed space-y-1">
+              <p>
+                <strong>{extractedItems[0]?.purchaseDoc || "Nota fiscal"}</strong>
+                {extractedItems[0]?.supplier ? <> · Fornecedor: <strong>{extractedItems[0]?.supplier}</strong></> : null}
+                {" "}— vão para o cadastro de cada pneu e para a entrada no histórico.
+              </p>
+              <p>
+                O valor de cada item na nota foi guardado como <strong>custo</strong>. A coluna <strong>Preço</strong> é o
+                preço de <strong>venda</strong>: ajuste antes de importar, para não vender pelo preço de custo.
+              </p>
+            </div>
+          )}
 
           {/* Table */}
           <div className="overflow-x-auto rounded-xl border border-slate-200">

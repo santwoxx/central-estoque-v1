@@ -1549,6 +1549,14 @@ export default function App() {
         updatedAt: serverTimestamp()
       });
 
+      // Dados da compra (pedido/NF, fornecedor, observação) vão também para a
+      // entrada no histórico, nos mesmos campos que Entradas e Saídas usa —
+      // assim aparecem na lista de operações, no comprovante e na busca.
+      const purchase = {
+        docNumber: String(itemData.purchaseDoc || "").trim(),
+        partyName: String(itemData.supplier || "").trim(),
+        observation: String(itemData.purchaseNote || "").trim()
+      };
       batch.set(movementRef, {
         sku: itemData.sku,
         brand: itemData.brand,
@@ -1562,7 +1570,9 @@ export default function App() {
         userId: user.uid,
         userEmail: user.email,
         timestamp: serverTimestamp(),
-        reason: "Cadastro inicial manual de pneu"
+        reason: "Cadastro inicial manual de pneu",
+        stockItemId: stockRef.id,
+        ...Object.fromEntries(Object.entries(purchase).filter(([, value]) => value))
       });
 
       await batch.commit();
@@ -1587,6 +1597,12 @@ export default function App() {
         const stockRef = doc(collection(db, "stock"));
         const movementRef = doc(collection(db, "movements"));
 
+        // Dados da compra vindos da nota fiscal (NF-e): custo, número da nota e
+        // fornecedor. Só entram quando existem — os outros formatos não têm.
+        const purchaseDoc = String(item.purchaseDoc || "").trim();
+        const supplier = String(item.supplier || "").trim();
+        const costPrice = Number(item.costPrice) || 0;
+
         batch.set(stockRef, {
           sku: skuPrefix,
           brand: item.brand,
@@ -1595,6 +1611,9 @@ export default function App() {
           quantity: item.quantity,
           price: item.price,
           notes: item.notes,
+          ...(costPrice > 0 ? { costPrice } : {}),
+          ...(purchaseDoc ? { purchaseDoc } : {}),
+          ...(supplier ? { supplier } : {}),
           companyId: item.companyId || user.companyId || "",
           companyName: item.companyName || user.companyName || "",
           userId: user.uid,
@@ -1616,7 +1635,10 @@ export default function App() {
           userId: user.uid,
           userEmail: user.email,
           timestamp: serverTimestamp(),
-          reason: `Importado via sistema (${idx + 1}/${items.length})`
+          reason: `Importado via sistema (${idx + 1}/${items.length})`,
+          stockItemId: stockRef.id,
+          ...(purchaseDoc ? { docNumber: purchaseDoc } : {}),
+          ...(supplier ? { partyName: supplier } : {})
         });
       }
       await batch.commit();

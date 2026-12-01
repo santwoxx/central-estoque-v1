@@ -29,6 +29,7 @@ import {
   type TubeType
 } from "../utils/tireSpec";
 import { countByLine, detectProductLine, isProductLine, lineLabel, PRODUCT_LINES, productLineOf, type LineFilter, type ProductLine } from "../utils/productLine";
+import { getActiveLineScope, inCargaScope } from "../utils/lineScope";
 import { 
   Search, 
   Trash2, 
@@ -513,6 +514,10 @@ export default function StockTable({
   const [formLoadIndex, setFormLoadIndex] = useState("");
   const [formTube, setFormTube] = useState<TubeType | "">("");
   const [formDot, setFormDot] = useState("");
+  // Dados da compra (pneu de carga): pedido ou NF, fornecedor e observação.
+  const [formPurchaseDoc, setFormPurchaseDoc] = useState("");
+  const [formSupplier, setFormSupplier] = useState("");
+  const [formPurchaseNote, setFormPurchaseNote] = useState("");
   const [movementReason, setMovementReason] = useState("");
 
   // Aba de linha (Passeio, Carga...), guardada no aparelho.
@@ -548,6 +553,71 @@ export default function StockTable({
       return `DOT inválido: ${invalid.join(", ")}. Use os 4 números da lateral do pneu (semana e ano), como 2125 = semana 21 de 2025.`;
     }
     return { truckPosition: formPosition, plyRating, loadIndex, tubeType: formTube, dot: codes };
+  };
+
+  // ── Dados da compra: pedido ou NF, fornecedor e observação ──
+  // Pedido da loja de carga (Itabuna Pneus): todo pneu de carga entra com a
+  // nota na mão. Aparecem para pneu de carga e acessório de caminhão, sempre
+  // para quem atua só na linha de carga, e em qualquer produto que já tenha
+  // esses dados. Não são obrigatórios: o estoque antigo cadastrado do zero nem
+  // sempre tem a nota.
+  const purchaseFieldsVisible = () =>
+    getActiveLineScope() === "CARGA" ||
+    !!(formPurchaseDoc || formSupplier || formPurchaseNote) ||
+    inCargaScope({
+      line: formLine || undefined,
+      size: formSize,
+      brand: formBrand,
+      model: formModel,
+      description: formDescription
+    });
+
+  const renderPurchaseFields = (mode: "add" | "edit") => {
+    if (!purchaseFieldsVisible()) return null;
+    const inputClass =
+      "w-full px-3 py-2 border border-amber-200 rounded text-xs outline-none focus:ring-1 focus:ring-amber-500 bg-white text-slate-900";
+    return (
+      <div className="rounded border border-amber-200 bg-amber-50/60 p-2.5 space-y-2">
+        <p className="text-[11px] font-black uppercase tracking-wide text-amber-800">Dados da compra</p>
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Nº do pedido ou NF</label>
+            <input
+              type="text"
+              placeholder="Ex: NF 12345 ou Pedido 778"
+              value={formPurchaseDoc}
+              onChange={(e) => setFormPurchaseDoc(e.target.value)}
+              className={inputClass}
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Fornecedor</label>
+            <input
+              type="text"
+              placeholder="Ex: distribuidora ou fábrica"
+              value={formSupplier}
+              onChange={(e) => setFormSupplier(e.target.value)}
+              className={inputClass}
+            />
+          </div>
+        </div>
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">Observação</label>
+          <textarea
+            rows={2}
+            placeholder="Ex: carcaça para recapar, DOT conferido na chegada, veio pela transportadora X"
+            value={formPurchaseNote}
+            onChange={(e) => setFormPurchaseNote(e.target.value)}
+            className={inputClass}
+          />
+        </div>
+        <p className="text-[10px] font-semibold text-amber-800/80 leading-snug">
+          {mode === "add"
+            ? "Ficam no cadastro do pneu e na entrada do histórico (Entradas e Saídas)."
+            : "Ficam no cadastro do pneu. Se o saldo aumentar nesta edição, vão também para a entrada no histórico."}
+        </p>
+      </div>
+    );
   };
 
   // Ficha do pneu de carga (só quando a linha é Carga) e DOT (qualquer pneu).
@@ -1037,6 +1107,9 @@ export default function StockTable({
         item.size.toLowerCase().includes(searchLower) ||
         matchesTireSize(item.size, searchLower) ||
         (item.description && item.description.toLowerCase().includes(searchLower)) ||
+        // Dados da compra: achar o pneu pela nota/pedido ou pelo fornecedor.
+        (item.purchaseDoc || "").toLowerCase().includes(searchLower) ||
+        (item.supplier || "").toLowerCase().includes(searchLower) ||
         item.userEmail.toLowerCase().includes(searchLower);
 
       // 2. ID / SKU Search (Magnifier Dedicated Search)
@@ -1183,6 +1256,9 @@ export default function StockTable({
     setFormLoadIndex(item.loadIndex || "");
     setFormTube(isTubeType(item.tubeType) ? item.tubeType : "");
     setFormDot((item.dot || []).join(", "));
+    setFormPurchaseDoc(item.purchaseDoc || "");
+    setFormSupplier(item.supplier || "");
+    setFormPurchaseNote(item.purchaseNote || "");
     setFormCompanyId(item.companyId || "");
     setMovementReason("Geral / Ajuste de cadastro");
     setShowEditModal(true);
@@ -1202,6 +1278,9 @@ export default function StockTable({
     setFormPriceCost("");
     setFormNotes("");
     setFormDescription("");
+    setFormPurchaseDoc("");
+    setFormSupplier("");
+    setFormPurchaseNote("");
     // Cadastrando com a aba Carga aberta, o produto novo já nasce em Carga.
     setFormLine(lineFilter === "ALL" ? "" : lineFilter);
     setFormMinStock("");
@@ -1285,6 +1364,9 @@ export default function StockTable({
         line: formLine,
         minStock,
         ...tireSpec,
+        purchaseDoc: formPurchaseDoc.trim(),
+        supplier: formSupplier.trim(),
+        purchaseNote: formPurchaseNote.trim(),
         companyId: matchedCompId,
         companyName: matchedCompName
       });
@@ -1381,17 +1463,42 @@ export default function StockTable({
         companyName: matchedCompName
       };
 
+      // Dados da compra: só gravados quando mudaram — editar um pneu de passeio
+      // não deve espalhar três campos vazios pelo cadastro dele.
+      const purchase = {
+        purchaseDoc: formPurchaseDoc.trim(),
+        supplier: formSupplier.trim(),
+        purchaseNote: formPurchaseNote.trim()
+      };
+      const purchaseChanged =
+        purchase.purchaseDoc !== (editingItem.purchaseDoc || "") ||
+        purchase.supplier !== (editingItem.supplier || "") ||
+        purchase.purchaseNote !== (editingItem.purchaseNote || "");
+      if (purchaseChanged) Object.assign(updatedFields, purchase);
+
       // CONTAGEM, nao delta: a pessoa digitou um total olhando para o saldo que
       // a tela mostrava. `editingItem.quantity` vai como `expectedQuantity` para
       // a transacao conferir — se alguem vendeu enquanto este formulario estava
       // aberto, a gravacao e recusada com o numero novo em vez de apagar a venda.
       const quantityDiff = Number(formQuantity) - editingItem.quantity;
+      // Saldo que AUMENTOU com dados de compra informados: é uma entrada, e o
+      // pedido/NF, o fornecedor e a observação vão para ela no histórico.
+      const entryFields =
+        quantityDiff > 0 && purchaseChanged
+          ? Object.fromEntries(
+              Object.entries({
+                docNumber: purchase.purchaseDoc,
+                partyName: purchase.supplier,
+                observation: purchase.purchaseNote
+              }).filter(([, value]) => value)
+            )
+          : undefined;
       await onUpdateItem(
         editingItem.id,
         updatedFields,
         movementReason || "Edição de cadastro",
         quantityDiff,
-        undefined,
+        entryFields,
         editingItem.quantity
       );
       setShowEditModal(false);
@@ -2579,6 +2686,8 @@ export default function StockTable({
 
               {renderTireSpecFields()}
 
+              {renderPurchaseFields("add")}
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Estoque Inicial *</label>
@@ -2774,6 +2883,8 @@ export default function StockTable({
               {renderLineAndMinStock()}
 
               {renderTireSpecFields()}
+
+              {renderPurchaseFields("edit")}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

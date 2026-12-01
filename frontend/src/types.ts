@@ -101,6 +101,15 @@ export interface StockItem {
   // DOTs (semana+ano, "2125") dos lotes deste produto, do mais antigo para o
   // mais novo. Vale para qualquer pneu, não só de carga.
   dot?: string[];
+  // ── Dados da compra ──
+  // Pedido ou nota fiscal, fornecedor e observação da compra que trouxe o pneu
+  // para a loja — pedido da loja de carga (Itabuna Pneus, 01/12/2026), pedidos
+  // no cadastro de pneu de carga e preenchidos sozinhos na importação da NF-e.
+  // A mesma informação vai para a entrada no histórico (docNumber, partyName e
+  // observation do movimento). Vazios nos produtos antigos.
+  purchaseDoc?: string;
+  supplier?: string;
+  purchaseNote?: string;
   userId: string;
   userEmail: string;
   companyId?: string;

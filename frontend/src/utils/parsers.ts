@@ -30,6 +30,15 @@ export function parseNFeXml(xmlText: string): any[] {
     const detList = xmlDoc.getElementsByTagName("det");
     if (!detList || detList.length === 0) return [];
 
+    // Dados da compra, iguais para todos os itens da nota: número da NF e o
+    // emitente (fornecedor). Vão para o cadastro e para a entrada no histórico.
+    const textOf = (parent: Element | Document | undefined, tag: string) =>
+      (parent?.getElementsByTagName(tag)[0]?.textContent || "").trim();
+    const ide = xmlDoc.getElementsByTagName("ide")[0];
+    const emit = xmlDoc.getElementsByTagName("emit")[0];
+    const nfNumber = textOf(ide, "nNF");
+    const supplier = textOf(emit, "xFant") || textOf(emit, "xNome");
+
     for (let i = 0; i < detList.length; i++) {
       const det = detList[i];
       const prod = det.getElementsByTagName("prod")[0];
@@ -72,6 +81,12 @@ export function parseNFeXml(xmlText: string): any[] {
           size,
           quantity: Math.round(qCom) || 1,
           price: vUnCom || 0,
+          // O valor unitário da nota do fornecedor é o que a loja PAGOU: é o
+          // custo. A coluna Preço da conferência continua vindo com ele (como
+          // sempre veio) para a pessoa trocar pelo preço de venda.
+          costPrice: vUnCom || 0,
+          purchaseDoc: nfNumber ? `NF ${nfNumber}` : "",
+          supplier,
           notes: xPed || "",
           description: `Importado de XML NF-e: ${xProd}`
         });
