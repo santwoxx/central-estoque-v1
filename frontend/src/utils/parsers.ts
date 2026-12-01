@@ -1,5 +1,15 @@
 // Client-side parser functions for XML, CSV, tab-separated text, HTML tables, JSON, and free-form text.
 
+// A medida de todos os leitores sai de um lugar só, que conhece carro, van,
+// caminhão, agrícola e empilhadeira — ver tireSizeText.ts. Antes cada leitor
+// tinha a própria expressão, todas só de carro: "295/80R22.5" virava
+// "295/80R22" e "1000-20" ficava sem medida.
+import { extractTireSize } from "./tireSizeText";
+
+// Texto sem a medida (para separar marca e modelo do que sobra).
+const withoutSize = (text: string, found: { index: number; length: number } | null) =>
+  found ? `${text.slice(0, found.index)} ${text.slice(found.index + found.length)}`.replace(/\s{2,}/g, " ").trim() : text;
+
 // ─────────────────────────────────────────────────────────────────
 // Helper: Parse XML NF-e using browser's native DOMParser
 // ─────────────────────────────────────────────────────────────────
@@ -37,14 +47,22 @@ export function parseNFeXml(xmlText: string): any[] {
       const uCom = uComEl ? uComEl.textContent || "" : "";
       const xPed = xPedEl ? xPedEl.textContent || "" : "";
 
-      // Try to infer brand/model/size from product name
-      const sizeMatch = xProd.match(/\b(\d{3}\/\d{2}R\d{2})\b/i);
-      const size = sizeMatch ? sizeMatch[1] : uCom || "—";
+      // Medida pela descrição do produto (carro, van, caminhão, agrícola). Sem
+      // medida reconhecida fica "—" para a pessoa preencher na conferência —
+      // antes ia a UNIDADE da nota ("UN", "PC") no lugar da medida.
+      const found = extractTireSize(xProd);
+      const size = found ? found.size : "—";
 
-      // Brand heuristic: first word in product name
-      const words = xProd.trim().split(/\s+/);
+      // Marca: a primeira palavra do que sobra sem a medida, sem o "PNEU" do
+      // começo e sem o índice de carga/velocidade que vem logo depois da
+      // medida ("PNEU 175/70R13 82T GOODYEAR" → GOODYEAR, não "82T").
+      const rest = withoutSize(xProd, found)
+        .replace(/^PNEUS?\b\s*/i, "")
+        .replace(/^(?:\d{2,3}(?:\/\d{2,3})?[A-Z]{1,2}\s+)+/i, "")
+        .trim();
+      const words = rest.split(/\s+/).filter(Boolean);
       const brand = words[0] || "Desconhecida";
-      const model = words.slice(1).join(" ") || xProd;
+      const model = words.slice(1).join(" ") || rest || xProd;
 
       if (xProd) {
         items.push({
@@ -122,25 +140,10 @@ export function parseInventoryReportText(text: string): any[] {
       quantity = Math.round(parseFloat(nums[0].replace(",", "."))) || 1;
     }
 
-    const sizeRx = [
-      /(\d{3}\/\d{2}R\d{2}(?:XL|C)?)/i,
-      /(\d{3}\s+R\d{2}\s+C)/i,
-      /(\d{3}\/\d{2}R\d{2})/i,
-      /(\d{3}R\d{2})/i,
-    ];
-
-    let size = "";
-    let sizeIdx = -1;
-    let sizeLen = 0;
-    for (const rx of sizeRx) {
-      const m = productPart.match(rx);
-      if (m && m.index !== undefined) {
-        size = m[1].trim();
-        sizeIdx = m.index;
-        sizeLen = m[0].length;
-        break;
-      }
-    }
+    const foundSize = extractTireSize(productPart);
+    const size = foundSize ? foundSize.size : "";
+    const sizeIdx = foundSize ? foundSize.index : -1;
+    const sizeLen = foundSize ? foundSize.length : 0;
 
     const MULTI_WORD_BRANDS = [
       "BLACK ARROW", "GENERAL TIRES", "GENERAL TIRE", "SMART CHASER",
@@ -209,7 +212,6 @@ export function parseTabInventory(text: string): any[] {
     "FIRESTONE", "HANKOOK", "YOKOHAMA", "MAXXIS", "FALKEN", "XBRI", "SPEED MAX"
   ];
 
-  const SIZE_RX = /(\d{3}\/\d{2}(?:\/\d{2})?)\s+(R\d{2}C?)/i;
   const hasTabs = text.includes("\t");
 
   for (const rawLine of lines) {
@@ -285,13 +287,11 @@ export function parseTabInventory(text: string): any[] {
       price = parseFloat(cleanPrice) || 0;
     }
 
-    const sizeMatch = description.match(SIZE_RX);
-    if (sizeMatch) {
-      const sizeBase = sizeMatch[1];
-      const sizeR    = sizeMatch[2];
-      sizeNorm = `${sizeBase}${sizeR}`;
+    const foundSize = extractTireSize(description);
+    if (foundSize) {
+      sizeNorm = foundSize.size;
 
-      const sizeEnd = sizeMatch.index! + sizeMatch[0].length;
+      const sizeEnd = foundSize.index + foundSize.length;
       let rest = description.substring(sizeEnd).trim();
 
       rest = rest.replace(/^\d+(?:\/\d+)?[A-Z]?\s*(?:XL\s*)?(?:FR\s*)?/i, "").trim();
@@ -409,7 +409,8 @@ export function parseCsvText(csvText: string): any[] {
 
     const brand = get("brand") || "Desconhecida";
     const model = get("model") || cols[1] || "Produto";
-    const size  = get("size") || "—";
+    // Sem coluna de medida, ela costuma vir dentro da descrição.
+    const size  = get("size") || extractTireSize(model)?.size || "—";
     const qty   = parseInt(get("quantity")) || 0;
     const price = parseFloat((get("price") || "0").replace(",", ".")) || 0;
     const notes = get("notes") || "";
@@ -451,7 +452,10 @@ export function parseJSON(text: string): any[] {
 
       const description = getVal(["produto", "modelo", "descricao", "descrição", "description", "name", "nome", "item"]) || "";
       const brand = getVal(["marca", "brand", "fabricante", "make"]) || "Desconhecida";
-      const size = getVal(["medida", "size", "tamanho", "dimensao", "dimensão", "dimension"]) || "—";
+      const size =
+        getVal(["medida", "size", "tamanho", "dimensao", "dimensão", "dimension"]) ||
+        extractTireSize(String(description || ""))?.size ||
+        "—";
       const quantity = parseInt(getVal(["quantidade", "qty", "quantity", "qtd", "estoque", "quant", "amount"])) || 1;
       
       const rawPrice = getVal(["preco", "preço", "price", "valor", "vl_unit", "preco_unit", "value", "cost"]);
@@ -547,7 +551,7 @@ export function parseHTMLTable(htmlText: string): any[] {
         virtualId: `PROD-HTML-${idx}-${Date.now()}`,
         brand: brand.toUpperCase(),
         model: model.toUpperCase(),
-        size: "—",
+        size: extractTireSize(description)?.size || "—",
         quantity: qty,
         price,
         notes,
@@ -564,47 +568,11 @@ export function parseHTMLTable(htmlText: string): any[] {
 // Helper: Parse free-form / unstructured text (Ultra-Robust Fallback)
 // ─────────────────────────────────────────────────────────────────
 // Helper function to find and extract/normalize tire sizes from a line of text
+// Texto livre aceita também "205 55 16" e "205-55-16" (ver tireSizeText.ts).
 function findAndExtractSize(line: string): { size: string; cleanLine: string } {
-  let size = "—";
-  let cleanLine = line;
-
-  // 1. Standard Size: e.g. 205/55R16, 205-55-16, 205 55 16, 205/55 R 16, 275/80R22.5
-  let m = line.match(/\b(\d{3})[\/\-\s](\d{2})[\/\-\s]?(?:R|ZR)?(\d{2}(?:\.5)?)(?:XL|C)?\b/i);
-  if (m) {
-    size = `${m[1]}/${m[2]}R${m[3]}`;
-    const fullMatch = m[0];
-    if (fullMatch.toUpperCase().endsWith("XL")) size += "XL";
-    else if (fullMatch.toUpperCase().endsWith("C")) size += "C";
-    
-    cleanLine = line.replace(fullMatch, " ");
-    return { size, cleanLine };
-  }
-
-  // 2. Flotation Size: e.g. 31X10.5R15, 31x10.5-15, 31 10.5 15
-  m = line.match(/\b(\d{2})[\s\-xX](\d{1,2}(?:\.5)?)[\/\-\s]?(?:R)?(\d{2})\b/i);
-  if (m) {
-    size = `${m[1]}X${m[2]}R${m[3]}`;
-    cleanLine = line.replace(m[0], " ");
-    return { size, cleanLine };
-  }
-
-  // 3. Truck/Commercial: e.g. 7.50R16, 11R22.5, 10R22.5
-  m = line.match(/\b(\d{1,2}(?:\.\d{1,2})?)[/\-\s]?(?:R)(\d{2}(?:\.5)?)\b/i);
-  if (m) {
-    size = `${m[1]}R${m[2]}`;
-    cleanLine = line.replace(m[0], " ");
-    return { size, cleanLine };
-  }
-
-  // 4. Simple/Rim-only: e.g. 175R14, 175-14
-  m = line.match(/\b(\d{3})[\/\-\s]?(?:R|ZR)(\d{2})\b/i);
-  if (m) {
-    size = `${m[1]}R${m[2]}`;
-    cleanLine = line.replace(m[0], " ");
-    return { size, cleanLine };
-  }
-
-  return { size, cleanLine };
+  const found = extractTireSize(line, { loose: true });
+  if (!found) return { size: "—", cleanLine: line };
+  return { size: found.size, cleanLine: `${line.slice(0, found.index)} ${line.slice(found.index + found.length)}` };
 }
 
 export function parseFreeFormText(text: string): any[] {
@@ -772,7 +740,6 @@ export function parseUnifiedStock(text: string, companies: any[] = []): any[] {
     "ONYX", "ONYX NY-06", "ZMAX", "APLUS", "MAXTREK", "CONFORSER", "DOVROAD", "BLACK ARROW",
     "ROADTRACK", "TERRENA", "ZMAX", "ONYX", "ONYX NY-06"
   ];
-  const SIZE_RX = /(\d{3}\/\d{2}(?:\/\d{2})?)\s*(R\d{2}C?)/i;
 
   // Process data rows (starting from line 2)
   for (let i = 2; i < lines.length; i++) {
@@ -808,13 +775,11 @@ export function parseUnifiedStock(text: string, companies: any[] = []): any[] {
     let model = description;
     let sizeNorm = "—";
 
-    const sizeMatch = description.match(SIZE_RX);
-    if (sizeMatch) {
-      const sizeBase = sizeMatch[1];
-      const sizeR    = sizeMatch[2];
-      sizeNorm = `${sizeBase}${sizeR}`;
+    const foundSize = extractTireSize(description);
+    if (foundSize) {
+      sizeNorm = foundSize.size;
 
-      const sizeEnd = sizeMatch.index! + sizeMatch[0].length;
+      const sizeEnd = foundSize.index + foundSize.length;
       let rest = description.substring(sizeEnd).trim();
 
       // Clean up common prefixes/suffixes
