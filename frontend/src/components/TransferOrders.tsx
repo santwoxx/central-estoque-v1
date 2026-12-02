@@ -879,8 +879,10 @@ Este pedido tem ${totalUnitsOf(t)} un RESERVADAS em ${t.sourceCompanyName}. ` +
 
   return (
     <div className="space-y-6">
-      {/* Control bar */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 font-sans">
+      {/* Control bar — busca e botões lado a lado só em tela larga (xl). Abaixo
+          disso a busca fica em cima e os 5 botões quebram de linha: em linha
+          única eles empurravam a página para o lado em tablet/celular deitado. */}
+      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col xl:flex-row xl:items-center justify-between gap-3 font-sans">
         <div className="relative flex-1 max-w-md">
           <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
             <Search size={16} className="text-gold-600" />
@@ -894,7 +896,7 @@ Este pedido tem ${totalUnitsOf(t)} un RESERVADAS em ${t.sourceCompanyName}. ` +
           />
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 xl:shrink-0">
           <select
             value={statusFilter}
             onChange={e => setStatusFilter(e.target.value as any)}
@@ -1403,8 +1405,12 @@ Este pedido tem ${totalUnitsOf(t)} un RESERVADAS em ${t.sourceCompanyName}. ` +
 
       {/* ============ NEW TRANSFER MODAL ============ */}
       {showCreateModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50 overflow-y-auto animate-fadeIn">
-          <div className="bg-white rounded-3xl p-6 max-w-lg w-full border border-slate-200 shadow-2xl space-y-4 my-8">
+        // `my-auto` na caixa (e não `items-center` no fundo): centraliza quando
+        // cabe e, quando a janela é mais alta que a tela (celular), começa do
+        // topo e o fundo rola. Com `items-center` o topo ficava cortado, fora
+        // do alcance da rolagem.
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex justify-center p-3 sm:p-4 z-50 overflow-y-auto animate-fadeIn">
+          <div className="bg-white rounded-3xl p-4 sm:p-6 max-w-lg w-full border border-slate-200 shadow-2xl space-y-4 my-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
                 {isSolicitacao

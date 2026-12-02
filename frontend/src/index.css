@@ -32,22 +32,42 @@
 }
 
 @layer utilities {
+  /* Sem `forwards`: acabada a animação, a caixa volta ao estilo normal — sem
+     transform nenhum (ver as keyframes abaixo). */
   .animate-fadeIn {
-    animation: fadeIn 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    animation: fadeIn 0.4s cubic-bezier(0.16, 1, 0.3, 1);
   }
   .animate-scaleUp {
-    animation: scaleUp 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    animation: scaleUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
   }
 }
 
+/* Celular: campo com letra menor que 16px faz o iPhone dar zoom ao tocar nele,
+   e a janela de cadastro fica desalinhada. Fora de camada de propósito: vence
+   as classes text-xs/text-sm do Tailwind (que moram em @layer utilities) só
+   em tela pequena; no computador nada muda. A segunda condição é o celular
+   deitado (tela de toque baixa), que passa dos 640px de largura. */
+@media (max-width: 639px), (pointer: coarse) and (max-height: 500px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* Com `forwards` o último quadro ficava aplicado para sempre, e qualquer
+   transform — mesmo "parado", matrix(1,0,0,1,0,0) — faz a caixa virar a
+   referência das janelas `position: fixed` dentro dela. Era isso que abria o
+   "Cadastrar Peça / Pneu" milhares de pixels abaixo, fora da tela do celular
+   (02/12/2026). Por isso as animações não seguram mais o último quadro. */
 @keyframes fadeIn {
   from { opacity: 0; transform: translateY(12px); }
-  to { opacity: 1; transform: translateY(0); }
+  to { opacity: 1; transform: none; }
 }
 
 @keyframes scaleUp {
   from { opacity: 0; transform: scale(0.97) translateY(4px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
+  to { opacity: 1; transform: none; }
 }
 
 /* Notification bell "wiggle" — plays once whenever a new unread event arrives. */

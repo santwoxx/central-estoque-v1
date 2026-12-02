@@ -68,8 +68,11 @@ export default function SignaturePad({
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-[60] animate-fadeIn">
-      <div className="bg-white rounded-3xl p-6 max-w-md w-full border border-slate-200 shadow-2xl space-y-4">
+    // Celular deitado: o quadro (200px) + botões passam da altura da tela. O
+    // fundo rola e a caixa começa do topo (`my-auto`), para o botão de
+    // confirmar sempre ser alcançável.
+    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex justify-center p-4 z-[60] overflow-y-auto animate-fadeIn">
+      <div className="bg-white rounded-3xl p-6 max-w-md w-full border border-slate-200 shadow-2xl space-y-4 my-auto">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <div className="min-w-0">
             <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider flex items-center gap-1.5">

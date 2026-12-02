@@ -1409,11 +1409,13 @@ export default function App() {
     [visibleSuggestions]
   );
 
-  // O vendedor só opera duas telas. Qualquer caminho que tente levá-lo a outra
-  // (clique em notificação, estado antigo restaurado) volta para o catálogo, em
-  // vez de renderizar um painel administrativo atrás de um aviso.
+  // O vendedor só opera o catálogo e as reservas, e consulta a Central de
+  // Relatórios (que está no menu dele e esconde o custo). Qualquer caminho que
+  // tente levá-lo a outra tela (clique em notificação, estado antigo
+  // restaurado) volta para o catálogo, em vez de renderizar um painel
+  // administrativo atrás de um aviso.
   useEffect(() => {
-    if (user?.role === "vendedor" && activeTab !== "catalogo" && activeTab !== "reservations") {
+    if (user?.role === "vendedor" && activeTab !== "catalogo" && activeTab !== "reservations" && activeTab !== "relatorios") {
       setActiveTab("catalogo");
     }
   }, [user, activeTab]);

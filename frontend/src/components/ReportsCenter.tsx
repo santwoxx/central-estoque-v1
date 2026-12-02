@@ -527,8 +527,11 @@ export default function ReportsCenter({
         </div>
       )}
 
-      {/* ════════════ RELATÓRIO IMPRIMÍVEL ════════════ */}
-      <div className="print-area bg-white border border-slate-200 rounded-2xl shadow-xs p-5 font-sans text-slate-900" data-report={kind}>
+      {/* ════════════ RELATÓRIO IMPRIMÍVEL ════════════
+          Na tela, tabela larga (uma coluna por filial) rola de lado DENTRO do
+          relatório, sem empurrar a página no celular. Na impressão volta a
+          `overflow: visible`, para nada ser cortado entre as páginas. */}
+      <div className="print-area overflow-x-auto print:overflow-visible bg-white border border-slate-200 rounded-2xl shadow-xs p-5 font-sans text-slate-900" data-report={kind}>
         {/* Cabeçalho profissional */}
         <div className="border-b-2 border-slate-900 pb-3 mb-3">
           <div className="flex items-start justify-between gap-4">

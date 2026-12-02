@@ -2021,8 +2021,9 @@ export default function StockTable({
             </select>
           </div>
 
-          {/* Stock inventory filters */}
-          <div className="flex items-center gap-1 p-1 bg-slate-100/60 rounded-xl border border-slate-200/80">
+          {/* Stock inventory filters — quebram de linha no celular estreito em
+              vez de empurrar a página para o lado. */}
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100/60 rounded-xl border border-slate-200/80 max-w-full">
             <span className="text-slate-500 font-bold px-2 text-[9px] uppercase tracking-wider">Estoque:</span>
             <button
               type="button"

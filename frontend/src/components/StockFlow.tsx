@@ -1675,11 +1675,16 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
                 </div>
               </div>
             ) : (
-              /* ── Operação em edição: seletor de estoque + carrinho ── */
-              <form onSubmit={handleSubmit} onKeyDown={handleFormKeyDown} className="flex-1 flex flex-col lg:flex-row min-h-0">
+              /* ── Operação em edição: seletor de estoque + carrinho ──
+                 Computador (lg): duas colunas lado a lado, cada uma rola por
+                 dentro. Celular/tablet: uma coluna só, e a operação INTEIRA rola
+                 (as colunas não encolhem), com o rodapé de confirmar grudado
+                 embaixo. Antes as duas colunas se espremiam na altura da tela e
+                 o "Confirmar" ficava fora dela, sem rolagem (02/12/2026). */
+              <form onSubmit={handleSubmit} onKeyDown={handleFormKeyDown} className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-y-auto lg:overflow-y-visible">
 
                 {/* ─── Coluna A: estoque disponível ─── */}
-                <div className="lg:w-1/2 flex flex-col min-h-0 bg-white lg:border-r border-b lg:border-b-0 border-slate-200">
+                <div className="shrink-0 lg:shrink lg:w-1/2 flex flex-col lg:min-h-0 bg-white lg:border-r border-b lg:border-b-0 border-slate-200">
                   <div className="p-4 space-y-2 border-b border-slate-100 shrink-0">
                     <div className="relative">
                       <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none">
@@ -1814,7 +1819,7 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
                 </div>
 
                 {/* ─── Coluna B: carrinho + dados da operação ─── */}
-                <div className="lg:w-1/2 flex flex-col min-h-0 bg-slate-50">
+                <div className="shrink-0 lg:shrink lg:w-1/2 flex flex-col lg:min-h-0 bg-slate-50">
 
                   {/* Itens selecionados */}
                   <div className="flex-1 overflow-y-auto min-h-[160px] p-4 space-y-2">
@@ -2032,8 +2037,8 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
                     )}
                   </div>
 
-                  {/* Rodapé fixo: totais + confirmar */}
-                  <div className="border-t border-slate-200 bg-white px-4 py-3 flex items-center justify-between gap-3 shrink-0">
+                  {/* Rodapé fixo: totais + confirmar (no celular gruda embaixo da tela). */}
+                  <div className="border-t border-slate-200 bg-white px-4 py-3 flex items-center justify-between gap-3 shrink-0 sticky bottom-0 z-10 lg:static lg:z-auto">
                     <div className="min-w-0">
                       <div className="flex items-baseline gap-1.5">
                         <span className={`text-xl font-black font-mono leading-none ${isEntrada ? "text-emerald-600" : "text-red-600"}`}>
