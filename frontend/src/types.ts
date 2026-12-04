@@ -185,6 +185,10 @@ export interface MovementLog {
   // (o pneu já tinha sido movimentado; só a linha do histórico faltava). O
   // saldo gravado é o do momento da regularização, não o da assinatura.
   rebuilt?: boolean;
+
+  // Gravado pela sincronização com o relatório do ERP (produto novo ou acerto
+  // de saldo). Não é compra nem venda feita na loja.
+  erpSyncId?: string;
 }
 
 // ─────────────────────────────────────────────────────────────────

@@ -1,10 +1,13 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { collection, getDocs, limit, orderBy, query, where, Timestamp } from "firebase/firestore";
+import { db } from "../firebase";
 import { printReport } from "../utils/printReport";
-import { CalendarDays, Printer, RotateCcw, Store, User, ChevronDown, ChevronUp } from "lucide-react";
+import { CalendarDays, Printer, RotateCcw, Store, User, ChevronDown, ChevronUp, Loader2, RefreshCw } from "lucide-react";
 import { Company, MovementLog, StockItem, UserProfile, CalculationAssumptions } from "../types";
-import { formatBRL, isLowStock, toMillis } from "../utils";
+import { formatBRL, isLowStock, mapMovementDoc, toMillis } from "../utils";
 import { isCostStaff } from "../utils/privateCosts";
+import { inLineScope, type LineScope } from "../utils/lineScope";
 import {
   ASSUMPTION_LABELS,
   DEFAULT_CALCULATION_ASSUMPTIONS,
@@ -57,10 +60,55 @@ interface ReportsCenterProps {
   items: StockItem[];
   companies: Company[];
   user: UserProfile;
+  // Lista AO VIVO do App (só os últimos movimentos). Os relatórios do mês
+  // buscam o mês inteiro no banco e usam esta lista só para o que acabou de
+  // acontecer — ou, se a busca falhar, como reserva (com o aviso de corte).
   movements: MovementLog[];
   movementsTruncated?: boolean;
   onLoadMoreMovements?: () => void;
   loadingMore?: boolean;
+  // Linha de atuação de quem está vendo (ex.: "Só Carga"). A lista ao vivo já
+  // chega filtrada; a busca do mês precisa aplicar o mesmo corte.
+  lineScope?: LineScope;
+}
+
+// ── Busca do mês inteiro ──
+// O App mantém na memória só os últimos 400 movimentos (MOVEMENTS_WINDOW): num
+// mês cheio, Movimentações, Vendas e Por usuário saíam com total MENOR, a menos
+// que alguém clicasse em "Carregar mais" até o aviso sumir. Agora o relatório
+// busca o mês escolhido direto no banco, por faixa de data (mesmo índice
+// companyId + timestamp do Histórico por medida), e junta com a lista ao vivo.
+// O teto existe para o relatório nunca mentir em silêncio: se o mês passar
+// dele, a tela avisa.
+const MONTH_FETCH_LIMIT = 5000;
+// O Firestore aceita até 30 valores num filtro "in".
+const IN_CHUNK = 30;
+
+interface MonthFetch {
+  key: string;
+  status: "loading" | "ok" | "error";
+  rows: MovementLog[];
+  capped: boolean;
+  error: string;
+  // Operações do mês estornadas DEPOIS do fim do mês (o estorno não está nas
+  // linhas do mês, mas a operação não pode contar como se valesse).
+  reversedLater: string[];
+  reversalCheckFailed: boolean;
+}
+
+function monthRange(ym: string): { start: Date; end: Date } {
+  const [y, m] = ym.split("-").map(Number);
+  const year = y || new Date().getFullYear();
+  const monthIndex = (m || 1) - 1;
+  return { start: new Date(year, monthIndex, 1), end: new Date(year, monthIndex + 1, 1) };
+}
+
+function fetchErrorText(err: any): string {
+  const code = err?.code;
+  if (code === "permission-denied") return "o banco recusou a leitura — se a sua loja mudou, saia e entre de novo";
+  if (code === "failed-precondition") return "o banco pediu um índice que ainda não existe";
+  if (code === "unavailable") return "sem conexão com o banco";
+  return code ? `erro ${code}` : "erro desconhecido";
 }
 
 interface ConsolidatedRow {
@@ -125,7 +173,7 @@ function inMonth(millis: number, ym: string): boolean {
 function fmtMoney(v: number): string { return formatBRL(Number(v) || 0); }
 
 export default function ReportsCenter({
-  items, companies, user, movements, movementsTruncated, onLoadMoreMovements, loadingMore
+  items, companies, user, movements, movementsTruncated, onLoadMoreMovements, loadingMore, lineScope = ""
 }: ReportsCenterProps) {
   const isAdmin = user.role === "admin";
   const canSeeCost = isCostStaff(user);   // custo é privado: só admin/dono (firestore stock_costs)
@@ -239,25 +287,136 @@ export default function ReportsCenter({
     [stockRows]
   );
 
-  // ── Movimentações do mês (filtradas por empresa + mês) ──
-  const scopedMonthMovements = useMemo(() =>
-    movements.filter(m =>
-      scopeCompanyIds.has(m.companyId || "") &&
-      inMonth(toMillis(m.timestamp), month) &&
-      !m.reversalOf
-    ),
-    [movements, scopeCompanyIds, month]
-  );
+  // ── Movimentos do mês: o MÊS INTEIRO, buscado no banco ──
+  // Quem lê o histórico de todas as lojas (admin, vendedor, sem loja) busca
+  // tudo; o dono busca só a própria loja — é o que as regras do banco deixam,
+  // e é a mesma consulta que o App usa para a lista ao vivo.
+  const globalReader = isAdmin || user.role === "vendedor" || !user.companyId;
+  const ownCompanyId = globalReader ? "" : (user.companyId || "");
+  const needsMonth = kind === "MOVIMENTACOES" || kind === "VENDAS_MENSAL" || kind === "POR_USUARIO";
+  const [refreshTick, setRefreshTick] = useState(0);
+  const monthKey = `${month}|${ownCompanyId}|${refreshTick}`;
+  const [monthFetch, setMonthFetch] = useState<MonthFetch | null>(null);
+  const monthCacheRef = useRef(new Map());   // monthKey → MonthFetch (só as buscas que deram certo)
 
-  // operações que foram estornadas (existe movimento de estorno apontando para elas)
-  const reversedOperationKeys = useMemo(() => {
+  useEffect(() => {
+    if (!needsMonth) return;
+    const cached = monthCacheRef.current.get(monthKey);
+    if (cached) { setMonthFetch(cached); return; }
+    let cancelled = false;
+    const { start, end } = monthRange(month);
+    setMonthFetch({ key: monthKey, status: "loading", rows: [], capped: false, error: "", reversedLater: [], reversalCheckFailed: false });
+    (async () => {
+      try {
+        const base = collection(db, "movements");
+        const constraints: any[] = [];
+        if (ownCompanyId) constraints.push(where("companyId", "==", ownCompanyId));
+        constraints.push(where("timestamp", ">=", Timestamp.fromDate(start)));
+        constraints.push(where("timestamp", "<", Timestamp.fromDate(end)));
+        constraints.push(orderBy("timestamp", "desc"));
+        constraints.push(limit(MONTH_FETCH_LIMIT));
+        const snap = await getDocs(query(base, ...constraints));
+        const rows: MovementLog[] = [];
+        snap.forEach((d: any) => rows.push(mapMovementDoc(d.id, d.data())));
+
+        // Estorno feito DEPOIS do mês, de uma operação do mês: a linha do
+        // estorno não está no mês, mas a operação não pode contar como válida.
+        // Só existe para mês que já acabou (no mês corrente, tudo está dentro).
+        const reversedLater = new Set<string>();
+        let reversalCheckFailed = false;
+        if (end.getTime() <= Date.now()) {
+          const reversedInMonth = new Set(rows.map(m => m.reversalOf).filter(Boolean));
+          const opIds = Array.from(new Set(
+            rows
+              .filter(m => !m.reversalOf && m.operationId && !reversedInMonth.has(m.operationId))
+              .map(m => m.operationId as string)
+          ));
+          try {
+            const chunks: string[][] = [];
+            for (let i = 0; i < opIds.length; i += IN_CHUNK) chunks.push(opIds.slice(i, i + IN_CHUNK));
+            const snaps = await Promise.all(chunks.map(chunk => {
+              const c: any[] = [];
+              if (ownCompanyId) c.push(where("companyId", "==", ownCompanyId));
+              c.push(where("reversalOf", "in", chunk));
+              return getDocs(query(base, ...c));
+            }));
+            for (const s of snaps) s.forEach((d: any) => { const r = d.data()?.reversalOf; if (r) reversedLater.add(r); });
+          } catch (err) {
+            // Sem a conferência, vale o que já se sabe (estornos dentro do mês
+            // e os da lista ao vivo) — e o relatório avisa.
+            console.warn("[RELATÓRIOS] Não foi possível conferir estornos posteriores ao mês:", err);
+            reversalCheckFailed = true;
+          }
+        }
+
+        const result: MonthFetch = {
+          key: monthKey,
+          status: "ok",
+          rows,
+          capped: rows.length >= MONTH_FETCH_LIMIT,
+          error: "",
+          reversedLater: Array.from(reversedLater),
+          reversalCheckFailed
+        };
+        monthCacheRef.current.set(monthKey, result);
+        if (!cancelled) setMonthFetch(result);
+      } catch (err: any) {
+        console.error("[RELATÓRIOS] Erro ao buscar os movimentos do mês:", err);
+        if (!cancelled) {
+          setMonthFetch({ key: monthKey, status: "error", rows: [], capped: false, error: fetchErrorText(err), reversedLater: [], reversalCheckFailed: false });
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [needsMonth, monthKey]);
+
+  const monthState: MonthFetch | null = monthFetch && monthFetch.key === monthKey ? monthFetch : null;
+  const monthLoading = needsMonth && (!monthState || monthState.status === "loading");
+  const monthFailed = needsMonth && monthState?.status === "error";
+  // Sem a busca do mês, o relatório cai para a lista ao vivo — e aí vale o
+  // aviso antigo de que pode faltar histórico.
+  const monthTruncated = monthFailed ? !!movementsTruncated : !!monthState?.capped;
+
+  // Produto de cada movimento, para a linha (carga/passeio) vir da ficha.
+  const itemById = useMemo(() => new Map(items.map(i => [i.id, i])), [items]);
+  const inUserLine = (m: MovementLog) =>
+    !lineScope || inLineScope((m.stockItemId && itemById.get(m.stockItemId)) || m, lineScope);
+
+  // Todos os movimentos do mês (de todas as filiais que a pessoa enxerga),
+  // INCLUSIVE as linhas de estorno: banco + lista ao vivo, sem repetir.
+  const monthMovements: MovementLog[] = useMemo(() => {
+    const byId = new Map<string, MovementLog>();
+    if (monthState?.status === "ok") {
+      for (const m of monthState.rows) if (inUserLine(m)) byId.set(m.id, m);
+    }
+    for (const m of movements) if (inMonth(toMillis(m.timestamp), month)) byId.set(m.id, m);
+    return Array.from(byId.values());
+  }, [monthState, movements, month, lineScope, itemById]);
+
+  // Operações estornadas: as que têm um movimento de estorno apontando para
+  // elas — no mês, na lista ao vivo ou encontrado pela conferência acima.
+  const reversedOperationKeys: Set<string> = useMemo(() => {
     const set = new Set<string>();
+    for (const m of monthMovements) if (m.reversalOf) set.add(m.reversalOf);
     for (const m of movements) if (m.reversalOf) set.add(m.reversalOf);
+    for (const id of monthState?.reversedLater || []) set.add(id);
     return set;
-  }, [movements]);
+  }, [monthMovements, movements, monthState]);
 
   const opKeyOf = (m: MovementLog) => m.operationId || `solo:${m.id}`;
   const isReversedOp = (m: MovementLog) => reversedOperationKeys.has(opKeyOf(m));
+
+  // Do mês, nas filiais escolhidas — com as linhas de estorno (o relatório de
+  // Movimentações mostra as duas pontas, fora da soma).
+  const scopedMonthAll: MovementLog[] = useMemo(
+    () => monthMovements.filter(m => scopeCompanyIds.has(m.companyId || "")),
+    [monthMovements, scopeCompanyIds]
+  );
+  // Do mês, nas filiais escolhidas, SÓ o que vale: sem estorno e sem operação estornada.
+  const scopedMonthMovements: MovementLog[] = useMemo(
+    () => scopedMonthAll.filter(m => !m.reversalOf && !isReversedOp(m)),
+    [scopedMonthAll, reversedOperationKeys]
+  );
 
   // ── Premissas de cálculo aplicam-se APENAS à filial Itabuna Pneus ──
   // (definida em utils/calculationAssumptions.ts; casa por nome da empresa.)
@@ -275,14 +434,13 @@ export default function ReportsCenter({
     (!!m.companyId && itabunaCompanyIds.has(m.companyId)) || isItabunaPneusName(m.companyName);
 
   // Vendas da Itabuna Pneus no mês (ignora o seletor de filial: este cálculo
-  // é só desta empresa; reversões fora; só o que já carregou na tela).
-  const itabunaMonthSales = useMemo(() =>
-    movements.filter(m =>
-      inMonth(toMillis(m.timestamp), month) &&
+  // é só desta empresa; reversões fora; o mês inteiro, buscado no banco).
+  const itabunaMonthSales: MovementLog[] = useMemo(() =>
+    monthMovements.filter(m =>
       !m.reversalOf &&
       isItabunaMovement(m)
     ),
-    [movements, month, itabunaCompanyIds]
+    [monthMovements, itabunaCompanyIds]
   );
 
   // ── Vendas / Faturamento mensal ──
@@ -407,7 +565,8 @@ export default function ReportsCenter({
           <button
             type="button"
             onClick={handlePrint}
-            disabled={scopeCompanies.length === 0}
+            disabled={scopeCompanies.length === 0 || monthLoading}
+            title={monthLoading ? "Espere terminar a busca do mês" : undefined}
             className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-gold-400 text-xs font-black uppercase tracking-wider hover:bg-slate-800 disabled:opacity-40 cursor-pointer shadow-md"
           >
             <Printer size={15} /> Imprimir relatório
@@ -476,6 +635,41 @@ export default function ReportsCenter({
             </div>
           )}
         </div>
+
+        {/* Situação da busca do mês (só na tela) */}
+        {needsMonth && (
+          <div
+            data-month-status={monthLoading ? "loading" : monthFailed ? "error" : "ok"}
+            className={`flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 text-[10px] font-bold ${
+              monthFailed
+                ? "border-amber-300 bg-amber-50 text-amber-800"
+                : "border-slate-200 bg-slate-50 text-slate-600"
+            }`}
+          >
+            {monthLoading ? (
+              <><Loader2 size={12} className="animate-spin" /> Buscando todos os movimentos de {monthLabel(month)} no banco…</>
+            ) : monthFailed ? (
+              <span>
+                Não consegui buscar o mês inteiro ({monthState?.error}). O relatório abaixo usa só os movimentos já carregados na tela
+                {movementsTruncated ? " e pode estar incompleto" : ""}.
+              </span>
+            ) : (
+              <span>
+                Mês inteiro carregado do banco: {monthMovements.length.toLocaleString("pt-BR")} movimento(s) em {monthLabel(month)}
+                {monthState?.capped ? ` — passou de ${MONTH_FETCH_LIMIT.toLocaleString("pt-BR")}, os totais cobrem só os mais recentes` : ""}.
+              </span>
+            )}
+            {!monthLoading && (
+              <button
+                type="button"
+                onClick={() => setRefreshTick(t => t + 1)}
+                className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[10px] font-black uppercase tracking-wider text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                <RefreshCw size={11} /> Atualizar
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ── PREMISSAS DE CÁLCULO (relatório mensal) ── */}
@@ -561,6 +755,10 @@ export default function ReportsCenter({
 
         {scopeCompanies.length === 0 ? (
           <p className="text-center text-slate-400 text-sm font-bold py-8">Selecione ao menos uma filial.</p>
+        ) : monthLoading ? (
+          <p className="flex items-center justify-center gap-2 text-slate-400 text-sm font-bold py-8">
+            <Loader2 size={16} className="animate-spin" /> Buscando o mês inteiro…
+          </p>
         ) : kind === "ESTOQUE" ? (
           <StockSection rows={stockRows} scopeCompanies={scopeCompanies} totals={stockTotals} canSeeCost={canSeeCost} title="" />
         ) : kind === "CRITICOS" ? (
@@ -568,11 +766,17 @@ export default function ReportsCenter({
         ) : kind === "INVENTARIO_VALORIZADO" ? (
           <ValuedInventorySection rows={stockRows} totals={stockTotals} canSeeCost={canSeeCost} />
         ) : kind === "MOVIMENTACOES" ? (
-          <MovementsSection movements={scopedMonthMovements} truncated={movementsTruncated} />
+          <MovementsSection
+            movements={scopedMonthAll}
+            reversedKeys={reversedOperationKeys}
+            canSeeCost={canSeeCost}
+            truncated={monthTruncated}
+            reversalCheckFailed={!!monthState?.reversalCheckFailed}
+          />
         ) : kind === "VENDAS_MENSAL" ? (
-          <MonthlySalesSection sales={sales} assumptions={assumptions} month={month} truncated={movementsTruncated} />
+          <MonthlySalesSection sales={sales} assumptions={assumptions} month={month} truncated={monthTruncated} />
         ) : (
-          <PerOperatorSection rows={perOperator} month={month} truncated={movementsTruncated} />
+          <PerOperatorSection rows={perOperator} month={month} truncated={monthTruncated} canSeeCost={canSeeCost} />
         )}
 
         {/* Rodapé */}
@@ -582,8 +786,9 @@ export default function ReportsCenter({
         </div>
       </div>
 
-      {/* "Carregar mais" (janela de movimentos) — não imprime */}
-      {movementsTruncated && kind !== "ESTOQUE" && kind !== "INVENTARIO_VALORIZADO" && kind !== "CRITICOS" && onLoadMoreMovements && (
+      {/* "Carregar mais" (janela de movimentos) — só quando a busca do mês
+          falhou e o relatório caiu para a lista ao vivo. Não imprime. */}
+      {monthFailed && movementsTruncated && onLoadMoreMovements && (
         <div className="no-print text-center">
           <button
             type="button"
@@ -757,10 +962,26 @@ const MOVEMENT_LABEL: Record<string, string> = {
   TRANSFERENCIA_SAIDA: "Transferência (saída)", TRANSFERENCIA_ENTRADA: "Transferência (entrada)"
 };
 
-function MovementsSection({ movements, truncated }: { movements: MovementLog[]; truncated?: boolean }) {
+// O valor de uma entrada (e de um estorno, que repete o valor da operação
+// original) é o CUSTO pago — informação privada, só para quem vê custo.
+const valueIsCost = (m: MovementLog) => !!m.reversalOf || m.type === "ENTRADA" || m.type === "IMPORTACAO";
+
+function MovementsSection({ movements, reversedKeys, canSeeCost, truncated, reversalCheckFailed }: {
+  movements: MovementLog[];
+  reversedKeys: Set<string>;
+  canSeeCost: boolean;
+  truncated?: boolean;
+  reversalCheckFailed?: boolean;
+}) {
   const sorted = [...movements].sort((a, b) => toMillis(b.timestamp) - toMillis(a.timestamp));
-  let entradas = 0, saidas = 0;
+  // Estorno: o relatório mostra as DUAS pontas (a operação estornada e a linha
+  // do estorno), marcadas e FORA da soma. Antes ele escondia o estorno e
+  // somava a operação estornada como se tivesse valido.
+  const isOut = (m: MovementLog) => !!m.reversalOf || reversedKeys.has(m.operationId || `solo:${m.id}`);
+  let entradas = 0, saidas = 0, valid = 0, outCount = 0;
   for (const m of sorted) {
+    if (isOut(m)) { outCount += 1; continue; }
+    valid += 1;
     const q = Math.abs(Number(m.quantity) || 0);
     if (m.type === "ENTRADA" || m.type === "TRANSFERENCIA_ENTRADA" || m.type === "IMPORTACAO") entradas += q;
     if (m.type === "SAIDA" || m.type === "TRANSFERENCIA_SAIDA") saidas += q;
@@ -768,6 +989,11 @@ function MovementsSection({ movements, truncated }: { movements: MovementLog[]; 
   return (
     <>
       {truncated && <TruncatedNote />}
+      {reversalCheckFailed && (
+        <div className="mb-2 text-[8px] font-bold text-amber-700 border border-amber-300 bg-amber-50 rounded px-2 py-1">
+          ⚠ Não foi possível conferir estornos feitos depois deste mês: uma operação estornada mais tarde pode aparecer aqui como válida.
+        </div>
+      )}
       <table className="w-full border-collapse text-[9px]">
         <thead>
           <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
@@ -785,21 +1011,47 @@ function MovementsSection({ movements, truncated }: { movements: MovementLog[]; 
         <tbody>
           {sorted.length === 0 ? (
             <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhuma movimentação no mês.</td></tr>
-          ) : sorted.map((m, i) => (
-            <tr key={m.id} className={i % 2 ? "bg-slate-50" : ""}>
-              <td className="py-1 px-2 whitespace-nowrap">{new Date(toMillis(m.timestamp)).toLocaleDateString("pt-BR")}</td>
-              <td className="py-1 px-2 font-bold">{MOVEMENT_LABEL[m.type] || m.type}{m.operationReason ? ` · ${m.operationReason}` : ""}</td>
-              <td className="py-1 px-2 font-mono">{m.sku}</td>
-              <td className="py-1 px-2">{`${m.brand} ${m.model} ${m.size}`.trim()}</td>
-              <td className="py-1 px-1 text-center font-black">{m.quantity > 0 ? `+${m.quantity}` : m.quantity}</td>
-              <td className="py-1 px-1 text-right font-mono">{Number(m.totalAmount) > 0 ? fmtMoney(Number(m.totalAmount)) : "—"}</td>
-              <td className="py-1 px-2">{m.companyName || ""}</td>
-              <td className="py-1 px-2">{m.requestedByName || m.userEmail}</td>
-              <td className="py-1 px-2 max-w-[160px] truncate" title={m.reason}>{m.operationReason || m.reason}</td>
-            </tr>
-          ))}
+          ) : sorted.map((m, i) => {
+            const out = isOut(m);
+            const isReversal = !!m.reversalOf;
+            const amount = Number(m.totalAmount) || 0;
+            const hideValue = !canSeeCost && valueIsCost(m);
+            const who = m.requestedByName || m.userEmail;
+            const approver = m.approvedByName && m.approvedByName !== m.requestedByName ? m.approvedByName : "";
+            return (
+              <tr key={m.id} data-mov={isReversal ? "estorno" : out ? "estornada" : "valida"} className={`${i % 2 ? "bg-slate-50" : ""} ${out ? "text-slate-400 italic" : ""}`}>
+                <td className="py-1 px-2 whitespace-nowrap">{new Date(toMillis(m.timestamp)).toLocaleDateString("pt-BR")}</td>
+                <td className="py-1 px-2 font-bold">
+                  {isReversal ? "Estorno" : `${MOVEMENT_LABEL[m.type] || m.type}${m.operationReason ? ` · ${m.operationReason}` : ""}`}
+                  {out && (
+                    <span className="ml-1 inline-block rounded border border-slate-400 px-1 text-[7px] font-black not-italic uppercase tracking-wider text-slate-500">
+                      {isReversal ? "estorno · fora da soma" : "estornada · fora da soma"}
+                    </span>
+                  )}
+                </td>
+                <td className="py-1 px-2 font-mono">{m.sku}</td>
+                <td className="py-1 px-2">{`${m.brand} ${m.model} ${m.size}`.trim()}</td>
+                <td className={`py-1 px-1 text-center font-black ${out ? "line-through" : ""}`}>{m.quantity > 0 ? `+${m.quantity}` : m.quantity}</td>
+                <td className="py-1 px-1 text-right font-mono">{hideValue || amount <= 0 ? "—" : fmtMoney(amount)}</td>
+                <td className="py-1 px-2">{m.companyName || ""}</td>
+                <td className="py-1 px-2">
+                  {who}
+                  {approver && <span className="text-slate-400"> · aprov. {approver}</span>}
+                </td>
+                <td className="py-1 px-2 max-w-[160px] truncate" title={m.reason}>{m.operationReason || m.reason}</td>
+              </tr>
+            );
+          })}
         </tbody>
-        <tfoot><tr className="bg-slate-100 font-black border-t-2 border-slate-900"><td colSpan={4} className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">{sorted.length} mov. · +{entradas}/−{saidas} un</td><td colSpan={99} /></tr></tfoot>
+        <tfoot>
+          <tr className="bg-slate-100 font-black border-t-2 border-slate-900">
+            <td colSpan={4} className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">
+              {valid} mov. · +{entradas}/−{saidas} un
+              {outCount > 0 && <span className="font-semibold normal-case tracking-normal text-slate-500"> · {outCount} linha(s) de estorno fora da soma</span>}
+            </td>
+            <td colSpan={99} />
+          </tr>
+        </tfoot>
       </table>
     </>
   );
@@ -942,14 +1194,14 @@ function SummaryCard({ label, value, sub }: { label: string; value: string; sub?
   );
 }
 
-function PerOperatorSection({ rows, month, truncated }: {
+function PerOperatorSection({ rows, month, truncated, canSeeCost }: {
   rows: { uid: string; name: string; entradas: number; saidas: number; entradasValor: number; saidasValor: number; movimentos: number; vendasValor: number }[];
-  month: string; truncated?: boolean;
+  month: string; truncated?: boolean; canSeeCost: boolean;
 }) {
   return (
     <>
       {truncated && <TruncatedNote />}
-      <p className="text-[9px] font-semibold text-slate-500 mb-2">Um bloco por usuário/operador no mês {monthLabel(month)}. Movimento atribuído a quem abriu a operação (ou ao operador registrado).</p>
+      <p className="text-[9px] font-semibold text-slate-500 mb-2">Um bloco por usuário/operador no mês {monthLabel(month)}. Movimento atribuído a quem abriu a operação: a venda de uma reserva conta para o vendedor que reservou, a baixa pela fila para quem pediu. Operações estornadas ficam fora.</p>
       <table className="w-full border-collapse text-[9px]">
         <thead>
           <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
@@ -957,7 +1209,8 @@ function PerOperatorSection({ rows, month, truncated }: {
             <th className="py-1 px-1 text-center">Movimentos</th>
             <th className="py-1 px-1 text-center">Entradas (un)</th>
             <th className="py-1 px-1 text-center">Saídas (un)</th>
-            <th className="py-1 px-1 text-right">Valor entradas</th>
+            {/* Valor de entrada é custo de compra: só para quem vê custo. */}
+            {canSeeCost && <th className="py-1 px-1 text-right">Valor entradas</th>}
             <th className="py-1 px-1 text-right">Valor saídas</th>
             <th className="py-1 px-1 text-right">Vendas (valor)</th>
           </tr>
@@ -971,7 +1224,7 @@ function PerOperatorSection({ rows, month, truncated }: {
               <td className="py-1 px-1 text-center">{r.movimentos}</td>
               <td className="py-1 px-1 text-center">{r.entradas}</td>
               <td className="py-1 px-1 text-center">{r.saidas}</td>
-              <td className="py-1 px-1 text-right font-mono">{fmtMoney(r.entradasValor)}</td>
+              {canSeeCost && <td className="py-1 px-1 text-right font-mono">{fmtMoney(r.entradasValor)}</td>}
               <td className="py-1 px-1 text-right font-mono">{fmtMoney(r.saidasValor)}</td>
               <td className="py-1 px-1 text-right font-mono font-black">{fmtMoney(r.vendasValor)}</td>
             </tr>
@@ -983,7 +1236,7 @@ function PerOperatorSection({ rows, month, truncated }: {
             <td className="py-1.5 px-1 text-center text-[8px]">{rows.reduce((a, r) => a + r.movimentos, 0)}</td>
             <td className="py-1.5 px-1 text-center text-[8px]">{rows.reduce((a, r) => a + r.entradas, 0)}</td>
             <td className="py-1.5 px-1 text-center text-[8px]">{rows.reduce((a, r) => a + r.saidas, 0)}</td>
-            <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(rows.reduce((a, r) => a + r.entradasValor, 0))}</td>
+            {canSeeCost && <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(rows.reduce((a, r) => a + r.entradasValor, 0))}</td>}
             <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(rows.reduce((a, r) => a + r.saidasValor, 0))}</td>
             <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(rows.reduce((a, r) => a + r.vendasValor, 0))}</td>
           </tr>

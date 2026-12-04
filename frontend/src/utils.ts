@@ -295,7 +295,21 @@ export function mapMovementDoc(id: string, data: any): MovementLog {
     totalAmount: data.totalAmount ?? 0,
     reversalOf: data.reversalOf || "",
     transferId: data.transferId || "",
-    rebuilt: data.rebuilt === true
+    rebuilt: data.rebuilt === true,
+    // Estes campos são gravados nas vendas e baixas, mas ficavam de fora daqui.
+    // Por isso o relatório de Vendas mostrava toda venda com "forma não
+    // informada" (e não calculava taxa), o Por usuário creditava a venda a quem
+    // APROVOU em vez de a quem pediu, e a linha (carga/passeio) do movimento era
+    // adivinhada pela medida em vez de vir da ficha do produto.
+    stockItemId: data.stockItemId || "",
+    payments: Array.isArray(data.payments) ? data.payments : undefined,
+    requestedByUid: data.requestedByUid || "",
+    requestedByName: data.requestedByName || "",
+    approvedByUid: data.approvedByUid || "",
+    approvedByName: data.approvedByName || "",
+    // Movimento feito pela sincronização com o ERP (produto novo ou acerto de
+    // saldo): não é compra nem venda da loja.
+    erpSyncId: data.erpSyncId || ""
   };
 }
 

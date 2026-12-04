@@ -4759,7 +4759,15 @@ export default function App() {
             observation,
             unitPrice: updateData.unitPrice,
             totalAmount: updateData.unitPrice * qty,
-            transferId
+            transferId,
+            // Quem reservou (o vendedor) e quem confirmou a venda — os mesmos
+            // campos da baixa pela fila. Sem eles o relatório Por usuário
+            // creditava toda venda de reserva a quem confirmou, nunca ao
+            // vendedor que atendeu o cliente.
+            requestedByUid: transferData.requestedByUid || "",
+            requestedByName: transferData.requestedByName || "",
+            approvedByUid: user.uid,
+            approvedByName: user.displayName
           });
         }
 
@@ -5743,6 +5751,7 @@ export default function App() {
               movementsTruncated={movementsTruncated}
               loadingMore={loadingData}
               onLoadMoreMovements={() => setMovementsLimit(prev => prev + MOVEMENTS_STEP)}
+              lineScope={lineScope}
             />
           )}
 

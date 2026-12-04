@@ -360,8 +360,12 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
   // ── Manipulação do carrinho ──────────────────────────────────────
   // Saída abre com o preço que vale AGORA — o promocional, se o pneu estiver em
   // promoção naquela loja (ver activePromo em utils).
+  // Entrada abre VAZIA: o campo é "Custo un.", e só quem tem a nota na mão sabe
+  // o custo (igual à entrada do Estoque Unificado). Antes ele vinha com o PREÇO
+  // DE VENDA, e quem não trocava gravava a compra com o preço de venda como se
+  // fosse o custo — e o relatório de compras somava um valor que ninguém pagou.
   const defaultPriceFor = (item: StockItem, type: StockFlowType) =>
-    type === "SAIDA" ? saleCashPrice(item) : (item.price || item.priceCash || 0);
+    type === "SAIDA" ? saleCashPrice(item) : 0;
 
   const addToCart = (item: StockItem, amount: number = 1) => {
     if (!mode) return;
