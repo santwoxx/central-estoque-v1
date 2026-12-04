@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { flushSync } from "react-dom";
+import { printReport } from "../utils/printReport";
 import { CalendarDays, Printer, RotateCcw, Store, User, ChevronDown, ChevronUp } from "lucide-react";
 import { Company, MovementLog, StockItem, UserProfile, CalculationAssumptions } from "../types";
 import { formatBRL, isLowStock, toMillis } from "../utils";
@@ -77,21 +79,26 @@ interface ConsolidatedRow {
   lowStockDoc: StockItem | null;           // doc para isLowStock
 }
 
+// Quem imprime é utils/printReport: copia só a .print-area para fora do app,
+// e o A4 deitado está no index.css. Aqui só o acabamento do papel.
+// As colunas de filial mostram o nome INTEIRO (quebrando em 2 linhas): cortado
+// em 8 letras, as três "Central ..." viravam três colunas "CENTRAL" iguais.
 const PAGE_BREAK_STYLE = `
 @media print {
-  @page { size: A4 landscape; margin: 10mm; }
-  html, body { background: white !important; }
-  body.printing-reports * { visibility: hidden !important; }
-  body.printing-reports .print-area, body.printing-reports .print-area * { visibility: visible !important; }
-  body.printing-reports .no-print { display: none !important; }
-  body.printing-reports .print-area {
-    position: absolute; left: 0; top: 0; width: 100%;
+  .print-clone .print-area {
+    position: static !important; overflow: visible !important;
+    border: 0 !important; border-radius: 0 !important; box-shadow: none !important; padding: 0 !important;
     background: white !important; color: black !important;
   }
-  body.printing-reports .print-area table { font-size: 9px; }
+  .print-clone .print-area table { font-size: 9px; }
+  /* Linhas mais baixas no papel (mesma letra): ~21px -> ~15px, mais produtos
+     por folha e menos folhas. */
+  .print-clone .print-area td, .print-clone .print-area th {
+    padding-top: 1.5px !important; padding-bottom: 1.5px !important; line-height: 1.25;
+  }
   .print-area thead { display: table-header-group; }
   .print-area tfoot { display: table-footer-group; }
-  .print-area tr { page-break-inside: avoid; }
+  .print-area tr { page-break-inside: avoid; break-inside: avoid; }
   .print-area h1, .print-area h2, .print-area h3 { page-break-after: avoid; }
 }
 `;
@@ -364,14 +371,14 @@ export default function ReportsCenter({
   }, [scopedMonthMovements]);
 
   // ── Impressão profissional ──
+  // Só o relatório vai para o papel, em A4 deitado (utils/printReport). Antes
+  // a marca "printing-reports" saía do <body> 500ms depois do window.print():
+  // no celular, onde o print não espera o diálogo, saía a tela inteira.
+  const printAreaRef = React.useRef<HTMLDivElement>(null);
   const handlePrint = () => {
-    setGeneratedAt(new Date());
-    const body = document.body;
-    const done = () => body.classList.remove("printing-reports");
-    body.classList.add("printing-reports");
-    window.addEventListener("afterprint", done, { once: true });
-    // dá um frame para aplicar classe/CSS antes de abrir o diálogo
-    requestAnimationFrame(() => { window.print(); setTimeout(done, 500); });
+    // A data de emissão vai no papel: grava antes de copiar o relatório.
+    flushSync(() => setGeneratedAt(new Date()));
+    printReport(printAreaRef.current);
   };
 
   const kindInfo = REPORT_KINDS.find(k => k.kind === kind)!;
@@ -531,7 +538,7 @@ export default function ReportsCenter({
           Na tela, tabela larga (uma coluna por filial) rola de lado DENTRO do
           relatório, sem empurrar a página no celular. Na impressão volta a
           `overflow: visible`, para nada ser cortado entre as páginas. */}
-      <div className="print-area overflow-x-auto print:overflow-visible bg-white border border-slate-200 rounded-2xl shadow-xs p-5 font-sans text-slate-900" data-report={kind}>
+      <div ref={printAreaRef} className="print-area overflow-x-auto print:overflow-visible bg-white border border-slate-200 rounded-2xl shadow-xs p-5 font-sans text-slate-900" data-report={kind}>
         {/* Cabeçalho profissional */}
         <div className="border-b-2 border-slate-900 pb-3 mb-3">
           <div className="flex items-start justify-between gap-4">
@@ -608,7 +615,7 @@ function StockSection({ rows, scopeCompanies, totals, canSeeCost, title }: {
             <th className="py-1 px-2">Código</th>
             <th className="py-1 px-2">Medida</th>
             <th className="py-1 px-2">Descrição</th>
-            {scopeCompanies.map(c => <th key={c.id} className="py-1 px-1 text-center">{c.name.substring(0, 8)}</th>)}
+            {scopeCompanies.map(c => <th key={c.id} className="py-1 px-1 text-center align-bottom"><span className="inline-block max-w-[76px] leading-tight">{c.name}</span></th>)}
             <th className="py-1 px-1 text-center">Total</th>
             <th className="py-1 px-1 text-right">Preço à vista</th>
             {canSeeCost && <th className="py-1 px-1 text-right">Custo</th>}
@@ -653,7 +660,7 @@ function CriticalSection({ rows, scopeCompanies }: { rows: ConsolidatedRow[]; sc
             <th className="py-1 px-2">Código</th>
             <th className="py-1 px-2">Medida</th>
             <th className="py-1 px-2">Descrição</th>
-            {scopeCompanies.map(c => <th key={c.id} className="py-1 px-1 text-center">{c.name.substring(0, 8)}</th>)}
+            {scopeCompanies.map(c => <th key={c.id} className="py-1 px-1 text-center align-bottom"><span className="inline-block max-w-[76px] leading-tight">{c.name}</span></th>)}
             <th className="py-1 px-1 text-center">Saldo</th>
             <th className="py-1 px-1 text-center">Mín.</th>
             <th className="py-1 px-2">Situação</th>

@@ -55,6 +55,24 @@
   }
 }
 
+/* Impressão: folha A4 DEITADA em tudo o que o sistema imprime direto (os
+   relatórios têm muitas colunas — uma por loja). Os comprovantes que abrem em
+   janela própria têm o seu próprio @page.
+   Relatório (utils/printReport.ts): a cópia do relatório vai para o <body> e o
+   app sai do papel com display:none — com visibility:hidden ele continuava
+   ocupando espaço e virava centenas de folhas em branco.
+   print-color-adjust: o cabeçalho escuro das tabelas sai mesmo com "Gráficos
+   de fundo" desmarcado (senão o texto branco some no papel branco). */
+@media print {
+  @page { size: A4 landscape; margin: 8mm; }
+  body.printing-report > :not(.print-clone) { display: none !important; }
+  body.printing-report { background: white !important; }
+  .print-clone { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
+@media screen {
+  .print-clone { display: none !important; }
+}
+
 /* Com `forwards` o último quadro ficava aplicado para sempre, e qualquer
    transform — mesmo "parado", matrix(1,0,0,1,0,0) — faz a caixa virar a
    referência das janelas `position: fixed` dentro dela. Era isso que abria o

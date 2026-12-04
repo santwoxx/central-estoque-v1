@@ -10,6 +10,7 @@ import PrintableReport, { PrintableReportMeta } from "./PrintableReport";
 import PromotionsManager from "./PromotionsManager";
 import ProductPhotosModal, { ProductPhotoThumb } from "./ProductPhotos";
 import { canEditProductPhotos } from "../utils/productPhotos";
+import { printReport } from "../utils/printReport";
 import ProductLineTabs, { usePersistentLineFilter } from "./ProductLineTabs";
 import { TireSpecBadges, TruckPositionFilter, countByPosition, positionOf, type PositionFilter } from "./TireSpec";
 import { countByLine, productLineOf, type LineFilter, type ProductLine } from "../utils/productLine";
@@ -575,10 +576,12 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
   };
 
   // Fecha o modal antes de imprimir e dá um frame para o React repintar o
-  // relatório oculto com a configuração atual.
+  // relatório oculto com a configuração atual. Imprime SÓ o relatório (ver
+  // utils/printReport): antes a tabela da tela ia junto, invisível, e virava
+  // centenas de folhas em branco.
   const handlePrint = () => {
     setShowReportModal(false);
-    setTimeout(() => window.print(), 250);
+    setTimeout(() => printReport(reportRef.current), 250);
   };
 
 

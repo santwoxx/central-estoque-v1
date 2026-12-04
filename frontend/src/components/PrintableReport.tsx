@@ -51,29 +51,28 @@ const PrintableReport = forwardRef<HTMLDivElement, PrintableReportProps>(({ item
 
   return (
     <div ref={ref} className="fixed -left-[10000px] top-0 print:static print-report bg-white text-black p-4 w-[1000px] print:w-full text-xs font-mono">
+      {/* Quem imprime é utils/printReport (cópia fora do app; A4 deitado no
+          index.css). Aqui só o acabamento do papel. */}
       <style>{`
         @media print {
-          @page {
-            size: A4 landscape;
-            margin: 8mm;
-          }
-          body * {
-            visibility: hidden;
-          }
-          .print-report, .print-report * {
-            visibility: visible;
-          }
-          .print-report {
-            position: absolute;
-            left: 0;
-            top: 0;
-            width: 100%;
+          .print-clone .print-report {
+            position: static !important;
+            left: auto !important;
+            width: 100% !important;
+            padding: 0 !important;
             background: white !important;
           }
+          /* Linhas mais baixas no papel (mesma letra): 29px -> ~18px, cerca
+             de 40 produtos por folha em vez de 24. O traço da contagem fica
+             com ~5mm de altura, o bastante para escrever à mão. */
+          .print-clone .print-report td, .print-clone .print-report th {
+            padding-top: 1px !important; padding-bottom: 1px !important; line-height: 1.25;
+          }
+          .print-clone .print-report .conf-line { height: 15px !important; margin-top: 0 !important; }
           /* Repete o cabeçalho da tabela em toda folha e evita cortar linha ao meio */
           .print-report thead { display: table-header-group; }
           .print-report tfoot { display: table-footer-group; }
-          .print-report tr { page-break-inside: avoid; }
+          .print-report tr { page-break-inside: avoid; break-inside: avoid; }
         }
       `}</style>
 
@@ -103,14 +102,19 @@ const PrintableReport = forwardRef<HTMLDivElement, PrintableReportProps>(({ item
       {/* Tabela */}
       <table className="w-full border-collapse text-[10px] uppercase">
         <thead>
-          <tr className="border-b border-black text-left">
-            <th className="pb-1">CÓDIGO</th>
-            <th className="pb-1">CÓD.BARRA</th>
-            <th className="pb-1">DESCRIÇÃO</th>
-            <th className="pb-1">GRUPO</th>
-            <th className="pb-1 text-center">UND</th>
+          <tr className="border-b border-black text-left align-bottom">
+            <th className="pb-1 pr-2">CÓDIGO</th>
+            <th className="pb-1 pr-2">CÓD.BARRA</th>
+            <th className="pb-1 pr-2">DESCRIÇÃO</th>
+            <th className="pb-1 pr-2">GRUPO</th>
+            <th className="pb-1 px-1 text-center">UND</th>
+            {/* Nome inteiro da loja (quebra em 2 linhas): cortado em 6 letras,
+                Central Autocar, Central Autocenter e Central pneus viravam três
+                colunas "QTD CENTRA" iguais no papel. */}
             {companies.map(c => (
-              <th key={c.id} className="pb-1 text-center">QTD {c.name.substring(0, 6)}</th>
+              <th key={c.id} className="pb-1 px-1 text-center">
+                <span className="inline-block max-w-[80px] leading-tight">{c.name}</span>
+              </th>
             ))}
             {meta.showPrices && <th className="pb-1 text-center">PREÇO</th>}
             {meta.showCheckColumn && <th className="pb-1 text-center w-24">QUANT. CONF.</th>}
@@ -140,7 +144,7 @@ const PrintableReport = forwardRef<HTMLDivElement, PrintableReportProps>(({ item
                 )}
                 {meta.showCheckColumn && (
                   <td className="py-1">
-                    <div className="border-b border-black h-4 w-full mt-1"></div>
+                    <div className="conf-line border-b border-black h-4 w-full mt-1"></div>
                   </td>
                 )}
               </tr>
