@@ -8,6 +8,11 @@ import { Company, MovementLog, StockItem, UserProfile, CalculationAssumptions } 
 import { formatBRL, isLowStock, mapMovementDoc, toMillis } from "../utils";
 import { isCostStaff } from "../utils/privateCosts";
 import { inLineScope, LINE_SCOPES, normalizeLineScope, type LineScope } from "../utils/lineScope";
+import { productLineOf } from "../utils/productLine";
+import {
+  DOT_OLD_MONTHS, DOT_WARN_MONTHS, TRUCK_POSITIONS, TUBE_TYPES,
+  dotAgeLabel, dotAgeMonths, dotLabel, tireSpecOf, type TireSpec
+} from "../utils/tireSpec";
 import {
   ASSUMPTION_LABELS,
   DEFAULT_CALCULATION_ASSUMPTIONS,
@@ -34,6 +39,8 @@ import {
 //      em cada movimento)
 //   7. Estoque crítico/zerado
 //   8. Estoque parado       — com saldo e sem saída há 60/90/180 dias
+//      Carga: ficha e DOT   — posição, lonas, índice de carga, câmara e DOT
+//      dos pneus de carga com saldo; DOT de 3 anos ou mais primeiro
 //   9. Vendas / Faturamento mensal — com PREMISSAS DE CÁLCULO (e lucro, para
 //      quem vê custo)
 //  10. Por usuário / operador
@@ -63,6 +70,7 @@ type ReportKind =
   | "FECHAMENTO"
   | "CRITICOS"
   | "PARADO"
+  | "CARGA_FICHA"
   | "VENDAS_MENSAL"
   | "POR_USUARIO"
   | "APROVACOES";
@@ -76,6 +84,7 @@ const REPORT_KINDS: { kind: ReportKind; label: string; description: string }[] =
   { kind: "FECHAMENTO", label: "Fechamento do mês", description: "O estoque como estava no último dia do mês escolhido." },
   { kind: "CRITICOS", label: "Estoque crítico / zerados", description: "Produtos abaixo do mínimo ou zerados." },
   { kind: "PARADO", label: "Estoque parado", description: "Com saldo e sem saída há 60, 90 ou 180 dias." },
+  { kind: "CARGA_FICHA", label: "Carga: ficha e DOT", description: "Posição, lonas, índice de carga, câmara e DOT; DOT antigo primeiro." },
   { kind: "VENDAS_MENSAL", label: "Vendas / Faturamento mensal", description: "Só Itabuna Pneus · mês escolhido + Premissas de cálculo." },
   { kind: "POR_USUARIO", label: "Por usuário / operador", description: "Movimentações separadas por usuário no mês." },
   { kind: "APROVACOES", label: "Baixas e aprovações", description: "Quem pediu e quem decidiu cada baixa no mês." }
@@ -1167,6 +1176,49 @@ export default function ReportsCenter({
     };
   }, [kind, month, closingIsPast, rangeState, rangeRows, items, scopeCompanyIds, reportLine, canSeeCost, itemById, itemByCompanySku]);
 
+  // ── Carga: ficha e DOT ──
+  // Só PNEU de carga (câmara, protetor e roda ficam fora) com saldo. A ficha
+  // vem do que o dono preencheu; o que faltar o sistema lê da descrição
+  // ("DIR", "16PR", "149/146L") — utils/tireSpec.ts, a mesma leitura das telas.
+  const truckSheet: TruckSheetAgg = useMemo(() => {
+    const empty: TruckSheetAgg = { rows: [], dotRows: [], units: 0, withDot: 0, warnUnits: 0, oldUnits: 0, byPosition: [], passeio: false };
+    if (kind !== "CARGA_FICHA") return empty;
+    if (reportLine === "PASSEIO") return { ...empty, passeio: true };
+    const now = new Date();
+    const rows: TruckRow[] = [];
+    for (const it of items) {
+      if (!scopeCompanyIds.has(it.companyId || "")) continue;
+      if (productLineOf(it) !== "CARGA") continue;
+      const qty = Number(it.quantity) || 0;
+      if (qty <= 0) continue;
+      const spec = tireSpecOf(it);
+      const ages = spec.dots.map(c => dotAgeMonths(c, now));
+      rows.push({ item: it, qty, spec, oldestMonths: ages.length ? Math.max(...ages) : null });
+    }
+    const posOrder = (r: TruckRow) => {
+      const i = TRUCK_POSITIONS.findIndex(p => p.id === r.spec.position);
+      return i < 0 ? TRUCK_POSITIONS.length : i;
+    };
+    rows.sort((a, b) => posOrder(a) - posOrder(b) || (a.item.size || "").localeCompare(b.item.size || "") || (a.item.sku || "").localeCompare(b.item.sku || ""));
+    const byPos = new Map<string, { label: string; products: number; units: number }>();
+    let units = 0, withDot = 0, warnUnits = 0, oldUnits = 0;
+    for (const r of rows) {
+      units += r.qty;
+      if (r.spec.dots.length) withDot += 1;
+      if (r.oldestMonths !== null && r.oldestMonths >= DOT_OLD_MONTHS) oldUnits += r.qty;
+      else if (r.oldestMonths !== null && r.oldestMonths >= DOT_WARN_MONTHS) warnUnits += r.qty;
+      const label = TRUCK_POSITIONS.find(p => p.id === r.spec.position)?.label || "Posição não informada";
+      const g = byPos.get(label) || { label, products: 0, units: 0 };
+      g.products += 1;
+      g.units += r.qty;
+      byPos.set(label, g);
+    }
+    const dotRows = rows
+      .filter(r => r.oldestMonths !== null && r.oldestMonths >= DOT_WARN_MONTHS)
+      .sort((a, b) => (b.oldestMonths || 0) - (a.oldestMonths || 0));
+    return { rows, dotRows, units, withDot, warnUnits, oldUnits, byPosition: Array.from(byPos.values()), passeio: false };
+  }, [kind, items, scopeCompanyIds, reportLine]);
+
   // ── Por usuário / operador ──
   const perOperator = useMemo(() => {
     const byUser = new Map<string, { uid: string; name: string; entradas: number; saidas: number; entradasValor: number; saidasValor: number; movimentos: number; vendasValor: number }>();
@@ -1198,7 +1250,7 @@ export default function ReportsCenter({
   };
 
   const kindInfo = REPORT_KINDS.find(k => k.kind === kind)!;
-  const showMonth = kind !== "ESTOQUE" && kind !== "INVENTARIO_VALORIZADO" && kind !== "CRITICOS" && kind !== "PARADO";
+  const showMonth = kind !== "ESTOQUE" && kind !== "INVENTARIO_VALORIZADO" && kind !== "CRITICOS" && kind !== "PARADO" && kind !== "CARGA_FICHA";
   const companyLine = scopeCompanies.length === 0
     ? "NENHUMA FILIAL SELECIONADA"
     : scopeCompanies.length === companies.length && companies.length > 1
@@ -1529,6 +1581,8 @@ export default function ReportsCenter({
           <p className="text-center text-amber-700 text-sm font-bold py-8">
             Sem o histórico de movimentos este relatório não sai certo ({rangeState?.error}). Use "Atualizar" para tentar de novo.
           </p>
+        ) : kind === "CARGA_FICHA" ? (
+          <TruckSheetSection data={truckSheet} />
         ) : kind === "PARADO" ? (
           <IdleSection data={idle} days={idleDays} canSeeCost={canSeeCost} capped={!!rangeState?.capped} />
         ) : kind === "FECHAMENTO" ? (
@@ -2591,6 +2645,145 @@ function IdleSection({ data, days, canSeeCost, capped }: { data: IdleAgg; days: 
         </p>
         {data.newSkipped > 0 && <p>{data.newSkipped} produto(s) cadastrado(s) depois de {since} ficaram fora: ainda não deu tempo de ficarem parados.</p>}
         {canSeeCost && <p>Custo e preço do cadastro de HOJE.</p>}
+      </div>
+    </>
+  );
+}
+
+// ── Carga: ficha e DOT ──
+interface TruckRow { item: StockItem; qty: number; spec: TireSpec; oldestMonths: number | null }
+interface TruckSheetAgg {
+  rows: TruckRow[]; dotRows: TruckRow[];
+  units: number; withDot: number; warnUnits: number; oldUnits: number;
+  byPosition: { label: string; products: number; units: number }[];
+  passeio: boolean;
+}
+
+function TruckSheetSection({ data }: { data: TruckSheetAgg }) {
+  if (data.passeio) {
+    return <p className="text-center text-slate-400 text-sm font-bold py-8">Este relatório é da linha de carga — escolha "Todas as linhas" ou "Só Carga".</p>;
+  }
+  // Preto = preenchido na ficha; cinza = lido da descrição.
+  const cell = (value: React.ReactNode, fromForm: boolean) =>
+    value === null || value === "" ? <span className="text-slate-300">—</span> : <span className={fromForm ? "font-bold" : "italic text-slate-400"}>{value}</span>;
+  const dotCell = (r: TruckRow) => {
+    if (!r.spec.dots.length) return <span className="text-slate-300">—</span>;
+    return r.spec.dots.map(code => {
+      const months = dotAgeMonths(code);
+      const tone = months >= DOT_OLD_MONTHS ? "text-rose-700 font-black" : months >= DOT_WARN_MONTHS ? "text-amber-700 font-bold" : "";
+      return <span key={code} className={`mr-1.5 whitespace-nowrap ${tone}`} title={dotAgeLabel(code)}>{code} ({dotLabel(code)})</span>;
+    });
+  };
+  const posLabel = (r: TruckRow) => TRUCK_POSITIONS.find(p => p.id === r.spec.position)?.label || null;
+  const tubeLabel = (r: TruckRow) => TUBE_TYPES.find(t => t.id === r.spec.tube)?.label || null;
+  return (
+    <>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+        <SummaryCard label="Pneus de carga em estoque" value={`${data.units} un`} sub={`${data.rows.length} produto(s)`} />
+        <SummaryCard label="Com DOT informado" value={`${data.withDot} de ${data.rows.length}`} sub="produto(s)" />
+        <SummaryCard label={`DOT de ${DOT_WARN_MONTHS / 12} anos ou mais`} value={`${data.warnUnits + data.oldUnits} un`} sub="vender primeiro" />
+        <SummaryCard label={`DOT de ${DOT_OLD_MONTHS / 12} anos ou mais (antigo)`} value={`${data.oldUnits} un`} />
+      </div>
+
+      {data.dotRows.length > 0 && (
+        <>
+          <h3 className="text-[10px] font-black uppercase tracking-wider text-slate-700 mb-1">DOT antigo — vender primeiro</h3>
+          <table data-table="dot-antigo" className="w-full border-collapse text-[9px] mb-4">
+            <thead>
+              <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+                <th className="py-1 px-2">Código</th>
+                <th className="py-1 px-2">Medida</th>
+                <th className="py-1 px-2">Descrição</th>
+                <th className="py-1 px-2">Filial</th>
+                <th className="py-1 px-1 text-center">Saldo</th>
+                <th className="py-1 px-2">DOT (lotes)</th>
+                <th className="py-1 px-2">Mais antigo</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.dotRows.map((r, i) => (
+                <tr key={r.item.id} className={i % 2 ? "bg-slate-50" : ""}>
+                  <td className="py-1 px-2 font-mono font-bold">{r.item.sku}</td>
+                  <td className="py-1 px-2 font-mono">{r.item.size}</td>
+                  <td className="py-1 px-2">{`${r.item.brand || ""} ${r.item.model || ""}`.trim()}</td>
+                  <td className="py-1 px-2">{r.item.companyName || ""}</td>
+                  <td className="py-1 px-1 text-center font-black">{r.qty}</td>
+                  <td className="py-1 px-2">{dotCell(r)}</td>
+                  <td className="py-1 px-2 font-bold">{r.oldestMonths !== null ? `${Math.floor(r.oldestMonths / 12)} ano(s) e ${r.oldestMonths % 12} mês(es)` : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+
+      {data.byPosition.length > 0 && (
+        <table data-table="posicoes" className="w-full border-collapse text-[9px] mb-4">
+          <thead>
+            <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+              <th className="py-1 px-2">Posição</th>
+              <th className="py-1 px-1 text-center">Produtos</th>
+              <th className="py-1 px-1 text-center">Unidades</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.byPosition.map((p, i) => (
+              <tr key={p.label} className={i % 2 ? "bg-slate-50" : ""}>
+                <td className="py-1 px-2 font-bold">{p.label}</td>
+                <td className="py-1 px-1 text-center">{p.products}</td>
+                <td className="py-1 px-1 text-center font-black">{p.units}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      <table data-table="ficha-carga" className="w-full border-collapse text-[9px]">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Código</th>
+            <th className="py-1 px-2">Medida</th>
+            <th className="py-1 px-2">Descrição</th>
+            <th className="py-1 px-2">Filial</th>
+            <th className="py-1 px-2">Posição</th>
+            <th className="py-1 px-1 text-center">Lonas</th>
+            <th className="py-1 px-1 text-center">Índ. carga</th>
+            <th className="py-1 px-2">Câmara</th>
+            <th className="py-1 px-2">DOT</th>
+            <th className="py-1 px-1 text-center">Saldo</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.rows.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhum pneu de carga com saldo nas filiais escolhidas.</td></tr>
+          ) : data.rows.map((r, i) => (
+            <tr key={r.item.id} className={i % 2 ? "bg-slate-50" : ""}>
+              <td className="py-1 px-2 font-mono font-bold">{r.item.sku}</td>
+              <td className="py-1 px-2 font-mono">{r.item.size}</td>
+              <td className="py-1 px-2">{`${r.item.brand || ""} ${r.item.model || ""}`.trim()}</td>
+              <td className="py-1 px-2">{r.item.companyName || ""}</td>
+              <td className="py-1 px-2">{cell(posLabel(r), r.spec.positionFromForm)}</td>
+              <td className="py-1 px-1 text-center">{cell(r.spec.ply ? `${r.spec.ply}PR` : null, Number(r.item.plyRating) > 0)}</td>
+              <td className="py-1 px-1 text-center">{cell(r.spec.loadIndex, !!(r.item.loadIndex || "").trim())}</td>
+              <td className="py-1 px-2">{cell(tubeLabel(r), r.item.tubeType === "SEM_CAMARA" || r.item.tubeType === "COM_CAMARA")}</td>
+              <td className="py-1 px-2">{dotCell(r)}</td>
+              <td className="py-1 px-1 text-center font-black">{r.qty}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr className="bg-slate-100 font-black border-t-2 border-slate-900">
+            <td colSpan={9} className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">{data.rows.length} produto(s)</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{data.units}</td>
+          </tr>
+        </tfoot>
+      </table>
+      <div className="mt-2 space-y-0.5 text-[8px] font-semibold text-slate-500">
+        <p>
+          Em negrito, o que foi preenchido na ficha do produto; em cinza, o que o sistema leu da descrição (confira e preencha na ficha).
+          DOT: semana e ano de fabricação de cada lote ({DOT_WARN_MONTHS / 12} anos = atenção; {DOT_OLD_MONTHS / 12} anos = antigo).
+          Câmara, protetor e roda ficam fora: aqui é só pneu.
+        </p>
       </div>
     </>
   );
