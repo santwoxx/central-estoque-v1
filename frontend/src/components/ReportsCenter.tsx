@@ -26,11 +26,15 @@ import {
 //   1. Estoque              — lista de produtos e saldo
 //   2. Movimentações        — entradas/saídas do mês
 //   3. Compras / Entradas   — por fornecedor e por nota (NF/pedido) no mês
-//   4. Inventário valorizado— saldo × preço (e × custo, só para quem vê custo)
-//   5. Estoque crítico/zerado
-//   6. Vendas / Faturamento mensal — com PREMISSAS DE CÁLCULO (e lucro, para
+//   4. Perdas, garantias e acertos — o que mexeu no saldo sem ser venda,
+//      compra ou transferência, somado por motivo
+//   5. Inventário valorizado— saldo × preço (e × custo, só para quem vê custo)
+//   6. Estoque crítico/zerado
+//   7. Vendas / Faturamento mensal — com PREMISSAS DE CÁLCULO (e lucro, para
 //      quem vê custo)
-//   7. Por usuário / operador
+//   8. Por usuário / operador
+//   9. Baixas e aprovações  — quem pediu e quem decidiu cada baixa (só quem
+//      decide: admin e dono)
 //
 // Linha: todos os relatórios podem sair só da CARGA ou só do PASSEIO (e
 // demais), com a mesma regra do perfil "Só Carga" (utils/lineScope.ts) — a
@@ -50,19 +54,23 @@ type ReportKind =
   | "ESTOQUE"
   | "MOVIMENTACOES"
   | "COMPRAS"
+  | "OCORRENCIAS"
   | "INVENTARIO_VALORIZADO"
   | "CRITICOS"
   | "VENDAS_MENSAL"
-  | "POR_USUARIO";
+  | "POR_USUARIO"
+  | "APROVACOES";
 
 const REPORT_KINDS: { kind: ReportKind; label: string; description: string }[] = [
   { kind: "ESTOQUE", label: "Estoque", description: "Lista de produtos e saldo por filial." },
   { kind: "MOVIMENTACOES", label: "Movimentações", description: "Entradas e saídas do mês escolhido." },
   { kind: "COMPRAS", label: "Compras / Entradas", description: "Por fornecedor e por nota (NF/pedido) no mês." },
+  { kind: "OCORRENCIAS", label: "Perdas, garantias e acertos", description: "O que mexeu no saldo sem ser venda, compra ou transferência." },
   { kind: "INVENTARIO_VALORIZADO", label: "Inventário valorizado", description: "Saldo × preço (e × custo, quando você vê custo)." },
   { kind: "CRITICOS", label: "Estoque crítico / zerados", description: "Produtos abaixo do mínimo ou zerados." },
   { kind: "VENDAS_MENSAL", label: "Vendas / Faturamento mensal", description: "Só Itabuna Pneus · mês escolhido + Premissas de cálculo." },
-  { kind: "POR_USUARIO", label: "Por usuário / operador", description: "Movimentações separadas por usuário no mês." }
+  { kind: "POR_USUARIO", label: "Por usuário / operador", description: "Movimentações separadas por usuário no mês." },
+  { kind: "APROVACOES", label: "Baixas e aprovações", description: "Quem pediu e quem decidiu cada baixa no mês." }
 ];
 
 interface ReportsCenterProps {
@@ -105,6 +113,65 @@ interface MonthFetch {
   // linhas do mês, mas a operação não pode contar como se valesse).
   reversedLater: string[];
   reversalCheckFailed: boolean;
+}
+
+// ── Pedidos de baixa (relatório Baixas e aprovações) ──
+// Um mês de pedidos cabe com folga; acima disso a tela avisa.
+const EXITS_FETCH_LIMIT = 3000;
+
+interface ExitItemRow {
+  stockItemId: string; sku: string; brand: string; model: string; size: string;
+  quantity: number; unitPrice: number;
+}
+
+interface ExitRow {
+  id: string; companyId: string; companyName: string;
+  origin: string; reason: string; status: string;
+  items: ExitItemRow[];
+  requestedByUid: string; requestedByName: string; requestedAt: number;
+  reviewedByUid: string; reviewedByName: string; reviewedAt: number; reviewNote: string;
+  operationId: string; partyName: string; docNumber: string;
+}
+
+interface ExitsFetch {
+  key: string;
+  status: "loading" | "ok" | "error";
+  rows: ExitRow[];
+  capped: boolean;
+  error: string;
+}
+
+function mapExitDoc(id: string, data: any): ExitRow {
+  const items: ExitItemRow[] = Array.isArray(data?.items)
+    ? data.items.map((it: any) => ({
+        stockItemId: String(it?.stockItemId || ""),
+        sku: String(it?.sku || ""),
+        brand: String(it?.brand || ""),
+        model: String(it?.model || ""),
+        size: String(it?.size || ""),
+        quantity: Math.abs(Number(it?.quantity) || 0),
+        unitPrice: Number(it?.unitPrice) || 0
+      }))
+    : [];
+  return {
+    id,
+    companyId: String(data?.companyId || ""),
+    companyName: String(data?.companyName || ""),
+    origin: String(data?.origin || ""),
+    reason: String(data?.reason || ""),
+    status: String(data?.status || ""),
+    items,
+    requestedByUid: String(data?.requestedByUid || ""),
+    requestedByName: String(data?.requestedByName || data?.requestedByEmail || "—"),
+    requestedAt: toMillis(data?.requestedAt),
+    reviewedByUid: String(data?.reviewedByUid || ""),
+    reviewedByName: String(data?.reviewedByName || ""),
+    reviewedAt: toMillis(data?.reviewedAt),
+    reviewNote: String(data?.reviewNote || ""),
+    operationId: String(data?.operationId || ""),
+    partyName: String(data?.partyName || ""),
+    docNumber: String(data?.docNumber || "")
+  };
 }
 
 function monthRange(ym: string): { start: Date; end: Date } {
@@ -319,7 +386,9 @@ export default function ReportsCenter({
   // e é a mesma consulta que o App usa para a lista ao vivo.
   const globalReader = isAdmin || user.role === "vendedor" || !user.companyId;
   const ownCompanyId = globalReader ? "" : (user.companyId || "");
-  const needsMonth = kind === "MOVIMENTACOES" || kind === "COMPRAS" || kind === "VENDAS_MENSAL" || kind === "POR_USUARIO";
+  const needsMonth =
+    kind === "MOVIMENTACOES" || kind === "COMPRAS" || kind === "OCORRENCIAS" ||
+    kind === "VENDAS_MENSAL" || kind === "POR_USUARIO" || kind === "APROVACOES";
   const [refreshTick, setRefreshTick] = useState(0);
   const monthKey = `${month}|${ownCompanyId}|${refreshTick}`;
   const [monthFetch, setMonthFetch] = useState<MonthFetch | null>(null);
@@ -395,6 +464,83 @@ export default function ReportsCenter({
     })();
     return () => { cancelled = true; };
   }, [needsMonth, monthKey]);
+
+  // ── Pedidos de baixa do mês (Baixas e aprovações) ──
+  // Quem decide baixa é o administrador (todas as lojas) e o dono (a loja
+  // dele) — é o que as regras de stock_exits deixam ler. A consulta por loja e
+  // data usa o índice companyId + requestedAt; se ele não estiver publicado no
+  // banco, cai para a consulta só por loja e separa o mês aqui (mais leitura,
+  // mesmo resultado). Os movimentos do mês vêm junto para marcar o estorno.
+  const canDecide = isAdmin || (user.role === "alimentador" && !!user.companyId);
+  const needsExits = kind === "APROVACOES" && canDecide;
+  const exitsKey = `${month}|${isAdmin ? "" : user.companyId || ""}|${refreshTick}`;
+  const [exitsFetch, setExitsFetch] = useState<ExitsFetch | null>(null);
+  const exitsCacheRef = useRef(new Map());   // exitsKey → ExitsFetch (só as que deram certo)
+
+  useEffect(() => {
+    if (!needsExits) return;
+    const cached = exitsCacheRef.current.get(exitsKey);
+    if (cached) { setExitsFetch(cached); return; }
+    let cancelled = false;
+    const { start, end } = monthRange(month);
+    const startMs = start.getTime();
+    const endMs = end.getTime();
+    setExitsFetch({ key: exitsKey, status: "loading", rows: [], capped: false, error: "" });
+    (async () => {
+      try {
+        const base = collection(db, "stock_exits");
+        const inMonthRange = [
+          where("requestedAt", ">=", Timestamp.fromDate(start)),
+          where("requestedAt", "<", Timestamp.fromDate(end))
+        ];
+        const found: { id: string; data: any }[] = [];
+        let capped = false;
+        if (isAdmin) {
+          const snap = await getDocs(query(base, ...inMonthRange, orderBy("requestedAt", "desc"), limit(EXITS_FETCH_LIMIT)));
+          snap.forEach((d: any) => found.push({ id: d.id, data: d.data() }));
+          capped = found.length >= EXITS_FETCH_LIMIT;
+        } else {
+          const own = user.companyId || "";
+          try {
+            const snap = await getDocs(query(
+              base, where("companyId", "==", own), ...inMonthRange, orderBy("requestedAt", "desc"), limit(EXITS_FETCH_LIMIT)
+            ));
+            snap.forEach((d: any) => found.push({ id: d.id, data: d.data() }));
+            capped = found.length >= EXITS_FETCH_LIMIT;
+          } catch (err: any) {
+            if (err?.code !== "failed-precondition") throw err;
+            console.warn(
+              "[RELATÓRIOS] Índice composto ausente (stock_exits: companyId + requestedAt) — buscando os pedidos da loja e separando o mês aqui. " +
+              "Para a consulta enxuta rode: firebase deploy --only firestore:indexes"
+            );
+            const snap = await getDocs(query(base, where("companyId", "==", own)));
+            snap.forEach((d: any) => {
+              const data = d.data();
+              const at = toMillis(data?.requestedAt);
+              if (at >= startMs && at < endMs) found.push({ id: d.id, data });
+            });
+          }
+        }
+        const result: ExitsFetch = {
+          key: exitsKey,
+          status: "ok",
+          rows: found.map(f => mapExitDoc(f.id, f.data)),
+          capped,
+          error: ""
+        };
+        exitsCacheRef.current.set(exitsKey, result);
+        if (!cancelled) setExitsFetch(result);
+      } catch (err: any) {
+        console.error("[RELATÓRIOS] Erro ao buscar os pedidos de baixa do mês:", err);
+        if (!cancelled) setExitsFetch({ key: exitsKey, status: "error", rows: [], capped: false, error: fetchErrorText(err) });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [needsExits, exitsKey]);
+
+  const exitsState: ExitsFetch | null = exitsFetch && exitsFetch.key === exitsKey ? exitsFetch : null;
+  const exitsLoading = needsExits && (!exitsState || exitsState.status === "loading");
+  const exitsFailed = needsExits && exitsState?.status === "error";
 
   const monthState: MonthFetch | null = monthFetch && monthFetch.key === monthKey ? monthFetch : null;
   const monthLoading = needsMonth && (!monthState || monthState.status === "loading");
@@ -675,6 +821,96 @@ export default function ReportsCenter({
     };
   }, [scopedMonthAll, reversedOperationKeys, itemById, canSeeCost]);
 
+  // ── Perdas, garantias e acertos ──
+  // Só o que vale (sem estorno e sem operação estornada), nas filiais e na
+  // linha do relatório. Valor a CUSTO (o do cadastro hoje), só para quem vê
+  // custo: o valor gravado numa perda é o preço de venda que vinha no campo.
+  const adjustments: AdjustmentsAgg = useMemo(() => {
+    const groups = new Map<string, AdjustmentGroup>();
+    const rows: AdjustmentRow[] = [];
+    let inUnits = 0, outUnits = 0, inValue = 0, outValue = 0, missingCost = 0;
+    const ordered = [...scopedMonthMovements].sort((a, b) => toMillis(a.timestamp) - toMillis(b.timestamp));
+    for (const m of ordered) {
+      const motive = adjustmentMotiveOf(m);
+      if (!motive) continue;
+      const qty = Number(m.quantity) || 0;
+      const unitCost = unitCostOf(m.stockItemId);
+      const value = qty * unitCost;                  // com sinal: saída negativa
+      if (canSeeCost && !unitCost) missingCost += 1;
+      if (qty > 0) { inUnits += qty; inValue += value; } else { outUnits += -qty; outValue += -value; }
+      let g = groups.get(motive);
+      if (!g) { g = { motive, count: 0, inUnits: 0, outUnits: 0, value: 0, missingCost: false }; groups.set(motive, g); }
+      g.count += 1;
+      if (qty > 0) g.inUnits += qty; else g.outUnits += -qty;
+      g.value += value;
+      if (!unitCost) g.missingCost = true;
+      rows.push({ m, motive, qty, value, hasCost: unitCost > 0 });
+    }
+    // Primeiro o que mais tirou do estoque: é onde o pneu "some".
+    const list = Array.from(groups.values()).sort((a, b) =>
+      (b.outUnits - b.inUnits) - (a.outUnits - a.inUnits) || b.count - a.count || a.motive.localeCompare(b.motive)
+    );
+    return { groups: list, rows, inUnits, outUnits, inValue, outValue, missingCost };
+  }, [scopedMonthMovements, itemById, canSeeCost]);
+
+  // ── Baixas e aprovações ──
+  const approvals: ApprovalsAgg = useMemo(() => {
+    const rows: ApprovalRow[] = [];
+    for (const e of exitsState?.status === "ok" ? exitsState.rows : []) {
+      if (!scopeCompanyIds.has(e.companyId)) continue;
+      // Na linha do relatório: só os pneus dela (o pedido que mistura as
+      // duas linhas aparece com a parte desta).
+      const items = reportLine
+        ? e.items.filter(it => inLineScope((it.stockItemId && itemById.get(it.stockItemId)) || it, reportLine))
+        : e.items;
+      if (items.length === 0) continue;
+      const units = items.reduce((acc, it) => acc + it.quantity, 0);
+      const value = items.reduce((acc, it) => acc + it.quantity * it.unitPrice, 0);
+      const decided = (e.status === "APROVADO" || e.status === "RECUSADO") && e.reviewedAt > 0 && e.requestedAt > 0;
+      rows.push({
+        ...e,
+        units,
+        value,
+        partial: items.length < e.items.length,
+        reversed: e.status === "APROVADO" && !!e.operationId && reversedOperationKeys.has(e.operationId),
+        waitMs: decided ? Math.max(0, e.reviewedAt - e.requestedAt) : null
+      });
+    }
+    rows.sort((a, b) => a.requestedAt - b.requestedAt);
+
+    const people = new Map<string, ApprovalPerson>();
+    const personOf = (uid: string, name: string) => {
+      const key = uid || name || "—";
+      let p = people.get(key);
+      if (!p) {
+        p = { key, name: name || "—", requested: 0, approved: 0, rejected: 0, pending: 0, cancelled: 0, units: 0, decidedApproved: 0, decidedRejected: 0 };
+        people.set(key, p);
+      }
+      return p;
+    };
+    const totals = { count: rows.length, approved: 0, rejected: 0, pending: 0, cancelled: 0, approvedUnits: 0, approvedValue: 0, reversed: 0, waitSum: 0, waitCount: 0 };
+    for (const r of rows) {
+      const p = personOf(r.requestedByUid, r.requestedByName);
+      p.requested += 1;
+      p.units += r.units;
+      if (r.status === "APROVADO") {
+        p.approved += 1; totals.approved += 1; totals.approvedUnits += r.units; totals.approvedValue += r.value;
+        if (r.reversed) totals.reversed += 1;
+      } else if (r.status === "RECUSADO") { p.rejected += 1; totals.rejected += 1; }
+      else if (r.status === "CANCELADO") { p.cancelled += 1; totals.cancelled += 1; }
+      else { p.pending += 1; totals.pending += 1; }
+      if (r.reviewedByUid || r.reviewedByName) {
+        if (r.status === "APROVADO") personOf(r.reviewedByUid, r.reviewedByName).decidedApproved += 1;
+        if (r.status === "RECUSADO") personOf(r.reviewedByUid, r.reviewedByName).decidedRejected += 1;
+      }
+      if (r.waitMs !== null) { totals.waitSum += r.waitMs; totals.waitCount += 1; }
+    }
+    const peopleList = Array.from(people.values()).sort((a, b) =>
+      (b.requested + b.decidedApproved + b.decidedRejected) - (a.requested + a.decidedApproved + a.decidedRejected) || a.name.localeCompare(b.name)
+    );
+    return { rows, people: peopleList, ...totals };
+  }, [exitsState, scopeCompanyIds, reportLine, itemById, reversedOperationKeys]);
+
   // ── Por usuário / operador ──
   const perOperator = useMemo(() => {
     const byUser = new Map<string, { uid: string; name: string; entradas: number; saidas: number; entradasValor: number; saidasValor: number; movimentos: number; vendasValor: number }>();
@@ -731,8 +967,8 @@ export default function ReportsCenter({
           <button
             type="button"
             onClick={handlePrint}
-            disabled={scopeCompanies.length === 0 || monthLoading}
-            title={monthLoading ? "Espere terminar a busca do mês" : undefined}
+            disabled={scopeCompanies.length === 0 || monthLoading || exitsLoading}
+            title={monthLoading || exitsLoading ? "Espere terminar a busca do mês" : undefined}
             className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-gold-400 text-xs font-black uppercase tracking-wider hover:bg-slate-800 disabled:opacity-40 cursor-pointer shadow-md"
           >
             <Printer size={15} /> Imprimir relatório
@@ -740,8 +976,8 @@ export default function ReportsCenter({
         </div>
 
         {/* Tipo */}
-        <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2">
-          {REPORT_KINDS.map(k => (
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2">
+          {REPORT_KINDS.filter(k => k.kind !== "APROVACOES" || canDecide).map(k => (
             <button
               key={k.kind}
               type="button"
@@ -842,15 +1078,26 @@ export default function ReportsCenter({
         {/* Situação da busca do mês (só na tela) */}
         {needsMonth && (
           <div
-            data-month-status={monthLoading ? "loading" : monthFailed ? "error" : "ok"}
+            data-month-status={monthLoading || exitsLoading ? "loading" : monthFailed || exitsFailed ? "error" : "ok"}
             className={`flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 text-[10px] font-bold ${
-              monthFailed
+              monthFailed || exitsFailed
                 ? "border-amber-300 bg-amber-50 text-amber-800"
                 : "border-slate-200 bg-slate-50 text-slate-600"
             }`}
           >
-            {monthLoading ? (
-              <><Loader2 size={12} className="animate-spin" /> Buscando todos os movimentos de {monthLabel(month)} no banco…</>
+            {monthLoading || exitsLoading ? (
+              <>
+                <Loader2 size={12} className="animate-spin" />
+                Buscando {kind === "APROVACOES" ? "os pedidos de baixa e os movimentos" : "todos os movimentos"} de {monthLabel(month)} no banco…
+              </>
+            ) : kind === "APROVACOES" ? (
+              <span>
+                {exitsFailed
+                  ? `Não consegui buscar os pedidos de baixa (${exitsState?.error}).`
+                  : `${approvals.count.toLocaleString("pt-BR")} pedido(s) de baixa abertos em ${monthLabel(month)}${reportLine ? ` na linha "${reportLineLabel}"` : ""}` +
+                    `${exitsState?.capped ? ` — passou de ${EXITS_FETCH_LIMIT.toLocaleString("pt-BR")}, a lista cobre só os mais recentes` : ""}.`}
+                {monthFailed && ` Não consegui conferir os estornos (${monthState?.error}): uma baixa estornada pode não estar marcada.`}
+              </span>
             ) : monthFailed ? (
               <span>
                 Não consegui buscar o mês inteiro ({monthState?.error}). O relatório abaixo usa só os movimentos já carregados na tela
@@ -863,7 +1110,7 @@ export default function ReportsCenter({
                 {monthState?.capped ? ` — passou de ${MONTH_FETCH_LIMIT.toLocaleString("pt-BR")}, os totais cobrem só os mais recentes` : ""}.
               </span>
             )}
-            {!monthLoading && (
+            {!monthLoading && !exitsLoading && (
               <button
                 type="button"
                 onClick={() => setRefreshTick(t => t + 1)}
@@ -960,7 +1207,7 @@ export default function ReportsCenter({
 
         {scopeCompanies.length === 0 ? (
           <p className="text-center text-slate-400 text-sm font-bold py-8">Selecione ao menos uma filial.</p>
-        ) : monthLoading ? (
+        ) : monthLoading || exitsLoading ? (
           <p className="flex items-center justify-center gap-2 text-slate-400 text-sm font-bold py-8">
             <Loader2 size={16} className="animate-spin" /> Buscando o mês inteiro…
           </p>
@@ -986,6 +1233,22 @@ export default function ReportsCenter({
             truncated={monthTruncated}
             reversalCheckFailed={!!monthState?.reversalCheckFailed}
           />
+        ) : kind === "OCORRENCIAS" ? (
+          <AdjustmentsSection
+            data={adjustments}
+            canSeeCost={canSeeCost}
+            month={month}
+            truncated={monthTruncated}
+            reversalCheckFailed={!!monthState?.reversalCheckFailed}
+          />
+        ) : kind === "APROVACOES" ? (
+          exitsFailed ? (
+            <p className="text-center text-amber-700 text-sm font-bold py-8">
+              Não consegui buscar os pedidos de baixa ({exitsState?.error}). Use "Atualizar" para tentar de novo.
+            </p>
+          ) : (
+            <ApprovalsSection data={approvals} month={month} />
+          )
         ) : kind === "VENDAS_MENSAL" ? (
           <MonthlySalesSection
             sales={sales}
@@ -1622,6 +1885,317 @@ function PurchasesSection({ data, canSeeCost, month, truncated, reversalCheckFai
           </p>
         )}
         {!canSeeCost && <p>O valor das compras é o custo pago — só o administrador e o dono da loja veem.</p>}
+      </div>
+    </>
+  );
+}
+
+// ── Perdas, garantias e acertos ──
+// Tudo o que mexeu no saldo SEM ser venda, compra, transferência entre
+// filiais, carga do ERP (produto novo) ou restauração de backup: perda,
+// avaria, garantia, uso interno, devolução, sobra e falta de inventário,
+// ajuste na ficha, baixa e entrada rápidas e os acertos da sincronização com
+// o ERP. É onde o estoque "some" — ou aparece. Devolve o motivo para o papel,
+// ou "" se o movimento não entra.
+function adjustmentMotiveOf(m: MovementLog): string {
+  if (!(Number(m.quantity) || 0)) return "";                                // só dados cadastrais
+  if (m.type === "TRANSFERENCIA_SAIDA" || m.type === "TRANSFERENCIA_ENTRADA") return "";
+  if (purchaseOriginOf(m)) return "";                                       // compra
+  if (m.type === "IMPORTACAO") return "";                                   // produto novo pelo ERP
+  const op = (m.operationReason || "").trim();
+  if (m.type === "SAIDA" && op === "Venda") return "";                      // venda
+  const reason = (m.reason || "").trim();
+  if (/^Restaura/i.test(reason)) return "";                                 // backup
+  if (m.erpSyncId || /\bERP\b/.test(reason)) return "Acerto pela sincronização do ERP";
+  if (op) return op;
+  // Sem motivo de operação (ficha do produto, botões rápidos): o texto do
+  // motivo até o primeiro detalhe.
+  const head = reason.split(/ — | • | \(/)[0].trim();
+  if (!head) return "Sem motivo informado";
+  return head.length > 60 ? `${head.slice(0, 57)}…` : head;
+}
+
+interface AdjustmentGroup { motive: string; count: number; inUnits: number; outUnits: number; value: number; missingCost: boolean }
+interface AdjustmentRow { m: MovementLog; motive: string; qty: number; value: number; hasCost: boolean }
+interface AdjustmentsAgg {
+  groups: AdjustmentGroup[]; rows: AdjustmentRow[];
+  inUnits: number; outUnits: number; inValue: number; outValue: number; missingCost: number;
+}
+
+const signedMoney = (v: number) => (v < 0 ? `−${fmtMoney(-v)}` : v > 0 ? `+${fmtMoney(v)}` : fmtMoney(0));
+const signedUnits = (n: number) => (n < 0 ? `−${-n}` : n > 0 ? `+${n}` : "0");
+
+function AdjustmentsSection({ data, canSeeCost, month, truncated, reversalCheckFailed }: {
+  data: AdjustmentsAgg; canSeeCost: boolean; month: string; truncated?: boolean; reversalCheckFailed?: boolean;
+}) {
+  const net = data.inUnits - data.outUnits;
+  const netValue = data.inValue - data.outValue;
+  const valueOf = (v: number, hasCost: boolean) => (hasCost ? signedMoney(v) : <span className="italic text-slate-400">sem custo</span>);
+  return (
+    <>
+      {truncated && <TruncatedNote />}
+      {reversalCheckFailed && <ReversalCheckNote />}
+
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+        <SummaryCard label="Saíram sem venda" value={`${data.outUnits} un`} sub={canSeeCost ? `${fmtMoney(data.outValue)} a custo` : undefined} />
+        <SummaryCard label="Entraram sem compra" value={`${data.inUnits} un`} sub={canSeeCost ? `${fmtMoney(data.inValue)} a custo` : undefined} />
+        <SummaryCard label="Saldo no estoque" value={`${signedUnits(net)} un`} sub={canSeeCost ? `${signedMoney(netValue)} a custo` : undefined} />
+        <SummaryCard label="Lançamentos" value={String(data.rows.length)} sub={`${data.groups.length} motivo(s)`} />
+      </div>
+
+      <h3 className="text-[10px] font-black uppercase tracking-wider text-slate-700 mb-1">Por motivo</h3>
+      <table data-table="motivos" className="w-full border-collapse text-[9px] mb-4">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Motivo</th>
+            <th className="py-1 px-1 text-center">Lançamentos</th>
+            <th className="py-1 px-1 text-center">Entraram (un)</th>
+            <th className="py-1 px-1 text-center">Saíram (un)</th>
+            <th className="py-1 px-1 text-center">Saldo (un)</th>
+            {canSeeCost && <th className="py-1 px-1 text-right">Valor a custo</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {data.groups.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhuma perda, garantia ou acerto no mês {monthLabel(month)}.</td></tr>
+          ) : data.groups.map((g, i) => {
+            const n = g.inUnits - g.outUnits;
+            return (
+              <tr key={g.motive} className={i % 2 ? "bg-slate-50" : ""}>
+                <td className="py-1 px-2 font-bold">{g.motive}</td>
+                <td className="py-1 px-1 text-center">{g.count}</td>
+                <td className="py-1 px-1 text-center">{g.inUnits || "—"}</td>
+                <td className="py-1 px-1 text-center">{g.outUnits || "—"}</td>
+                <td className="py-1 px-1 text-center font-black">{signedUnits(n)}</td>
+                {canSeeCost && <td className="py-1 px-1 text-right font-mono">{signedMoney(g.value)}{g.missingCost ? " +?" : ""}</td>}
+              </tr>
+            );
+          })}
+        </tbody>
+        <tfoot>
+          <tr className="bg-slate-100 font-black border-t-2 border-slate-900">
+            <td className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">Total · {data.groups.length} motivo(s)</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{data.rows.length}</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{data.inUnits}</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{data.outUnits}</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{signedUnits(net)}</td>
+            {canSeeCost && <td className="py-1.5 px-1 text-right font-mono text-[8px]">{signedMoney(netValue)}</td>}
+          </tr>
+        </tfoot>
+      </table>
+
+      <h3 className="text-[10px] font-black uppercase tracking-wider text-slate-700 mb-1">Lançamentos</h3>
+      <table data-table="ocorrencias" className="w-full border-collapse text-[9px]">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Data</th>
+            <th className="py-1 px-2">Motivo</th>
+            <th className="py-1 px-2">Código</th>
+            <th className="py-1 px-2">Pneu</th>
+            <th className="py-1 px-1 text-center">Qtd</th>
+            {canSeeCost && <th className="py-1 px-1 text-right">Valor a custo</th>}
+            <th className="py-1 px-2">Filial</th>
+            <th className="py-1 px-2">Quem</th>
+            <th className="py-1 px-2">Cliente / observação</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.rows.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nada no mês {monthLabel(month)}.</td></tr>
+          ) : data.rows.map(({ m, motive, qty, value, hasCost }, i) => {
+            const who = m.requestedByName || m.userEmail;
+            const approver = m.approvedByName && m.approvedByName !== m.requestedByName ? m.approvedByName : "";
+            const note = [m.partyName, m.docNumber, m.observation].map(s => (s || "").trim()).filter(Boolean).join(" · ");
+            return (
+              <tr key={m.id} className={i % 2 ? "bg-slate-50" : ""}>
+                <td className="py-1 px-2 whitespace-nowrap">{new Date(toMillis(m.timestamp)).toLocaleDateString("pt-BR")}</td>
+                <td className="py-1 px-2 font-bold">{motive}</td>
+                <td className="py-1 px-2 font-mono">{m.sku}</td>
+                <td className="py-1 px-2">{`${m.brand} ${m.model} ${m.size}`.trim()}</td>
+                <td className="py-1 px-1 text-center font-black">{signedUnits(qty)}</td>
+                {canSeeCost && <td className="py-1 px-1 text-right font-mono">{valueOf(value, hasCost)}</td>}
+                <td className="py-1 px-2">{m.companyName || ""}</td>
+                <td className="py-1 px-2">{who}{approver && <span className="text-slate-400"> · aprov. {approver}</span>}</td>
+                <td className="py-1 px-2 max-w-[180px] truncate" title={note}>{note}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+
+      <div className="mt-2 space-y-0.5 text-[8px] font-semibold text-slate-500">
+        <p>
+          Entra tudo o que mexeu no saldo sem ser venda, compra, transferência entre filiais, produto novo vindo do ERP ou restauração de backup:
+          perda, avaria, garantia, uso interno, devolução, sobra e falta de inventário, ajuste na ficha do produto, baixa e entrada rápidas e os
+          acertos da sincronização com o ERP. Estornos e operações estornadas ficam fora.
+        </p>
+        {canSeeCost && (
+          <p>
+            Valor a custo pelo cadastro de HOJE (o valor gravado numa saída é o preço de venda que vinha no campo).
+            {data.missingCost > 0 && ` +? ${data.missingCost} lançamento(s) de pneu sem custo no cadastro ficaram sem valor.`}
+          </p>
+        )}
+      </div>
+    </>
+  );
+}
+
+// ── Baixas e aprovações ──
+interface ApprovalRow extends ExitRow {
+  units: number; value: number;
+  partial: boolean;           // pedido com pneus das duas linhas: só a parte da linha
+  reversed: boolean;          // aprovado e depois estornado
+  waitMs: number | null;      // do pedido à decisão
+}
+interface ApprovalPerson {
+  key: string; name: string;
+  requested: number; approved: number; rejected: number; pending: number; cancelled: number; units: number;
+  decidedApproved: number; decidedRejected: number;
+}
+interface ApprovalsAgg {
+  rows: ApprovalRow[]; people: ApprovalPerson[];
+  count: number; approved: number; rejected: number; pending: number; cancelled: number;
+  approvedUnits: number; approvedValue: number; reversed: number; waitSum: number; waitCount: number;
+}
+
+const EXIT_ORIGIN_LABEL: Record<string, string> = {
+  BALCAO: "Balcão / Entradas e Saídas",
+  RAPIDA: "Baixa rápida (celular)",
+  CONTAGEM: "Contagem / edição",
+  EXCLUSAO: "Zerar para excluir"
+};
+const EXIT_STATUS_LABEL: Record<string, string> = {
+  APROVADO: "Aprovado", RECUSADO: "Recusado", PENDENTE: "Pendente", CANCELADO: "Cancelado"
+};
+
+function fmtWait(ms: number): string {
+  const min = Math.round(ms / 60000);
+  if (min < 60) return `${min} min`;
+  const h = ms / 3600000;
+  if (h < 24) return `${h.toFixed(h < 10 ? 1 : 0).replace(".", ",")} h`;
+  const d = ms / 86400000;
+  return `${d.toFixed(d < 10 ? 1 : 0).replace(".", ",")} dia(s)`;
+}
+
+function ApprovalsSection({ data, month }: { data: ApprovalsAgg; month: string }) {
+  const fmtDateTime = (ms: number) => (ms ? new Date(ms).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—");
+  return (
+    <>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+        <SummaryCard
+          label="Pedidos de baixa"
+          value={String(data.count)}
+          sub={data.cancelled > 0 ? `${data.cancelled} cancelado(s) por quem pediu` : undefined}
+        />
+        <SummaryCard
+          label="Aprovados"
+          value={String(data.approved)}
+          sub={`${data.approvedUnits} un · ${fmtMoney(data.approvedValue)}${data.reversed > 0 ? ` · ${data.reversed} estornado(s)` : ""}`}
+        />
+        <SummaryCard label="Recusados" value={String(data.rejected)} />
+        <SummaryCard
+          label="Pendentes / tempo de decisão"
+          value={String(data.pending)}
+          sub={data.waitCount > 0 ? `decisão em ${fmtWait(data.waitSum / data.waitCount)}, em média` : undefined}
+        />
+      </div>
+
+      <h3 className="text-[10px] font-black uppercase tracking-wider text-slate-700 mb-1">Por pessoa</h3>
+      <table data-table="pessoas" className="w-full border-collapse text-[9px] mb-4">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Pessoa</th>
+            <th className="py-1 px-1 text-center">Pediu</th>
+            <th className="py-1 px-1 text-center">Aprovados</th>
+            <th className="py-1 px-1 text-center">Recusados</th>
+            <th className="py-1 px-1 text-center">Pendentes / cancel.</th>
+            <th className="py-1 px-1 text-center">Unidades pedidas</th>
+            <th className="py-1 px-1 text-center">Aprovou</th>
+            <th className="py-1 px-1 text-center">Recusou</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.people.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhum pedido de baixa no mês {monthLabel(month)}.</td></tr>
+          ) : data.people.map((p, i) => (
+            <tr key={p.key} className={i % 2 ? "bg-slate-50" : ""}>
+              <td className="py-1 px-2 font-bold"><span className="inline-flex items-center gap-1"><User size={9} /> {p.name}</span></td>
+              <td className="py-1 px-1 text-center">{p.requested || "—"}</td>
+              <td className="py-1 px-1 text-center">{p.approved || "—"}</td>
+              <td className="py-1 px-1 text-center">{p.rejected || "—"}</td>
+              <td className="py-1 px-1 text-center">{p.pending + p.cancelled || "—"}</td>
+              <td className="py-1 px-1 text-center">{p.units || "—"}</td>
+              <td className="py-1 px-1 text-center font-black">{p.decidedApproved || "—"}</td>
+              <td className="py-1 px-1 text-center font-black">{p.decidedRejected || "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      <h3 className="text-[10px] font-black uppercase tracking-wider text-slate-700 mb-1">Pedidos</h3>
+      <table data-table="pedidos" className="w-full border-collapse text-[9px]">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Pedido em</th>
+            <th className="py-1 px-2">Filial</th>
+            <th className="py-1 px-2">Motivo</th>
+            <th className="py-1 px-1 text-center">Un</th>
+            <th className="py-1 px-1 text-right">Valor</th>
+            <th className="py-1 px-2">Pediu</th>
+            <th className="py-1 px-2">Decidiu</th>
+            <th className="py-1 px-2">Situação</th>
+            <th className="py-1 px-1 text-right">Espera</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.rows.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhum pedido de baixa no mês {monthLabel(month)}.</td></tr>
+          ) : data.rows.map((r, i) => (
+            <tr key={r.id} data-exit={r.status} className={`${i % 2 ? "bg-slate-50" : ""} ${r.status === "RECUSADO" || r.status === "CANCELADO" || r.reversed ? "text-slate-500" : ""}`}>
+              <td className="py-1 px-2 whitespace-nowrap">{fmtDateTime(r.requestedAt)}</td>
+              <td className="py-1 px-2">{r.companyName}</td>
+              <td className="py-1 px-2">
+                <span className="font-bold">{r.reason || "—"}</span>
+                {/* De onde veio — menos quando o motivo já diz (baixa rápida). */}
+                {!(r.origin === "RAPIDA" && /rápida/i.test(r.reason)) && (
+                  <span className="text-slate-400"> · {EXIT_ORIGIN_LABEL[r.origin] || r.origin || "—"}</span>
+                )}
+                {r.partyName && <div className="max-w-[200px] truncate text-[8px] text-slate-500" title={r.partyName}>{r.partyName}</div>}
+              </td>
+              <td className="py-1 px-1 text-center font-black">{r.units}{r.partial ? "≈" : ""}</td>
+              <td className="py-1 px-1 text-right font-mono">{r.value > 0 ? fmtMoney(r.value) : "—"}</td>
+              <td className="py-1 px-2">{r.requestedByName}</td>
+              <td className="py-1 px-2">
+                {r.reviewedByName || "—"}
+                {r.reviewedAt > 0 && <span className="text-slate-400"> · {fmtDateTime(r.reviewedAt)}</span>}
+                {r.reviewNote && <div className="max-w-[200px] truncate text-[8px] text-slate-500" title={r.reviewNote}>"{r.reviewNote}"</div>}
+              </td>
+              <td className="py-1 px-2 font-bold">
+                {EXIT_STATUS_LABEL[r.status] || r.status || "—"}
+                {r.reversed && <span className="ml-1 inline-block rounded border border-slate-400 px-1 text-[7px] font-black uppercase tracking-wider text-slate-500">estornado</span>}
+              </td>
+              <td className="py-1 px-1 text-right">{r.waitMs === null ? "—" : fmtWait(r.waitMs)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr className="bg-slate-100 font-black border-t-2 border-slate-900">
+            <td colSpan={3} className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">
+              {data.count} pedido(s) · {data.approved} aprovado(s) · {data.rejected} recusado(s) · {data.pending} pendente(s)
+            </td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{data.rows.reduce((a, r) => a + r.units, 0)}</td>
+            <td colSpan={99} />
+          </tr>
+        </tfoot>
+      </table>
+
+      <div className="mt-2 space-y-0.5 text-[8px] font-semibold text-slate-500">
+        <p>
+          Pedidos abertos no mês (a data é a do pedido). Toda baixa que tira pneu do estoque passa por aqui: venda e saída pelo balcão,
+          baixa rápida do celular, contagem que diminuiu o saldo e zerar produto para excluir. "Espera" é o tempo do pedido até a decisão.
+          Valor = preço informado no pedido.
+        </p>
+        {data.rows.some(r => r.partial) && <p>≈ Pedido com pneus das duas linhas: aqui entra só a parte da linha escolhida.</p>}
       </div>
     </>
   );
