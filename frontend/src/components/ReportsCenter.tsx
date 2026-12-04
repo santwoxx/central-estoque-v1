@@ -29,11 +29,15 @@ import {
 //   4. Perdas, garantias e acertos — o que mexeu no saldo sem ser venda,
 //      compra ou transferência, somado por motivo
 //   5. Inventário valorizado— saldo × preço (e × custo, só para quem vê custo)
-//   6. Estoque crítico/zerado
-//   7. Vendas / Faturamento mensal — com PREMISSAS DE CÁLCULO (e lucro, para
+//   6. Fechamento do mês    — o saldo do último dia de um mês passado: o de
+//      hoje menos o que mudou depois (com conferência contra o saldo gravado
+//      em cada movimento)
+//   7. Estoque crítico/zerado
+//   8. Estoque parado       — com saldo e sem saída há 60/90/180 dias
+//   9. Vendas / Faturamento mensal — com PREMISSAS DE CÁLCULO (e lucro, para
 //      quem vê custo)
-//   8. Por usuário / operador
-//   9. Baixas e aprovações  — quem pediu e quem decidiu cada baixa (só quem
+//  10. Por usuário / operador
+//  11. Baixas e aprovações  — quem pediu e quem decidiu cada baixa (só quem
 //      decide: admin e dono)
 //
 // Linha: todos os relatórios podem sair só da CARGA ou só do PASSEIO (e
@@ -56,7 +60,9 @@ type ReportKind =
   | "COMPRAS"
   | "OCORRENCIAS"
   | "INVENTARIO_VALORIZADO"
+  | "FECHAMENTO"
   | "CRITICOS"
+  | "PARADO"
   | "VENDAS_MENSAL"
   | "POR_USUARIO"
   | "APROVACOES";
@@ -67,7 +73,9 @@ const REPORT_KINDS: { kind: ReportKind; label: string; description: string }[] =
   { kind: "COMPRAS", label: "Compras / Entradas", description: "Por fornecedor e por nota (NF/pedido) no mês." },
   { kind: "OCORRENCIAS", label: "Perdas, garantias e acertos", description: "O que mexeu no saldo sem ser venda, compra ou transferência." },
   { kind: "INVENTARIO_VALORIZADO", label: "Inventário valorizado", description: "Saldo × preço (e × custo, quando você vê custo)." },
+  { kind: "FECHAMENTO", label: "Fechamento do mês", description: "O estoque como estava no último dia do mês escolhido." },
   { kind: "CRITICOS", label: "Estoque crítico / zerados", description: "Produtos abaixo do mínimo ou zerados." },
+  { kind: "PARADO", label: "Estoque parado", description: "Com saldo e sem saída há 60, 90 ou 180 dias." },
   { kind: "VENDAS_MENSAL", label: "Vendas / Faturamento mensal", description: "Só Itabuna Pneus · mês escolhido + Premissas de cálculo." },
   { kind: "POR_USUARIO", label: "Por usuário / operador", description: "Movimentações separadas por usuário no mês." },
   { kind: "APROVACOES", label: "Baixas e aprovações", description: "Quem pediu e quem decidiu cada baixa no mês." }
@@ -180,6 +188,51 @@ function monthRange(ym: string): { start: Date; end: Date } {
   const monthIndex = (m || 1) - 1;
   return { start: new Date(year, monthIndex, 1), end: new Date(year, monthIndex + 1, 1) };
 }
+
+// Os movimentos de UM mês, do banco (mesma consulta do App e do Histórico por
+// medida: companyId + timestamp para o dono, só timestamp para quem lê tudo).
+async function fetchMonthMovements(ym: string, ownCompanyId: string): Promise<{ rows: MovementLog[]; capped: boolean }> {
+  const { start, end } = monthRange(ym);
+  const constraints: any[] = [];
+  if (ownCompanyId) constraints.push(where("companyId", "==", ownCompanyId));
+  constraints.push(where("timestamp", ">=", Timestamp.fromDate(start)));
+  constraints.push(where("timestamp", "<", Timestamp.fromDate(end)));
+  constraints.push(orderBy("timestamp", "desc"));
+  constraints.push(limit(MONTH_FETCH_LIMIT));
+  const snap = await getDocs(query(collection(db, "movements"), ...constraints));
+  const rows: MovementLog[] = [];
+  snap.forEach((d: any) => rows.push(mapMovementDoc(d.id, d.data())));
+  return { rows, capped: rows.length >= MONTH_FETCH_LIMIT };
+}
+
+const ymOf = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+
+// "2026-09".."2026-12" → ["2026-09","2026-10","2026-11","2026-12"]
+function monthsBetween(fromYm: string, toYm: string): string[] {
+  const out: string[] = [];
+  let [y, m] = fromYm.split("-").map(Number);
+  const [ty, tm] = toYm.split("-").map(Number);
+  while (out.length < 36 && (y < ty || (y === ty && m <= tm))) {
+    out.push(`${y}-${String(m).padStart(2, "0")}`);
+    m += 1;
+    if (m > 12) { m = 1; y += 1; }
+  }
+  return out;
+}
+
+// Vários meses de movimentos (Estoque parado e Fechamento).
+interface RangeFetch {
+  key: string;
+  status: "loading" | "ok" | "error";
+  rows: MovementLog[];
+  capped: boolean;
+  error: string;
+  done: number;
+  total: number;
+}
+
+const DAY_MS = 86_400_000;
+const IDLE_OPTIONS = [60, 90, 180];
 
 function fetchErrorText(err: any): string {
   const code = err?.code;
@@ -404,15 +457,7 @@ export default function ReportsCenter({
     (async () => {
       try {
         const base = collection(db, "movements");
-        const constraints: any[] = [];
-        if (ownCompanyId) constraints.push(where("companyId", "==", ownCompanyId));
-        constraints.push(where("timestamp", ">=", Timestamp.fromDate(start)));
-        constraints.push(where("timestamp", "<", Timestamp.fromDate(end)));
-        constraints.push(orderBy("timestamp", "desc"));
-        constraints.push(limit(MONTH_FETCH_LIMIT));
-        const snap = await getDocs(query(base, ...constraints));
-        const rows: MovementLog[] = [];
-        snap.forEach((d: any) => rows.push(mapMovementDoc(d.id, d.data())));
+        const { rows } = await fetchMonthMovements(month, ownCompanyId);
 
         // Estorno feito DEPOIS do mês, de uma operação do mês: a linha do
         // estorno não está no mês, mas a operação não pode contar como válida.
@@ -537,6 +582,67 @@ export default function ReportsCenter({
     })();
     return () => { cancelled = true; };
   }, [needsExits, exitsKey]);
+
+  // ── Vários meses de movimentos (Estoque parado e Fechamento) ──
+  // Parado: do início da janela (60/90/180 dias) até hoje. Fechamento de um
+  // mês passado: tudo DEPOIS do fim dele até hoje (o saldo daquele dia é o de
+  // hoje menos o que mudou depois). Um mês por consulta, com o mesmo índice do
+  // relatório do mês; meses já buscados ficam guardados até "Atualizar".
+  const [idleDays, setIdleDays] = useState<number>(90);
+  const nowYm = currentYearMonth();
+  const closingIsPast = month < nowYm;
+  const rangeSpec: { from: string; to: string } | null =
+    kind === "PARADO"
+      ? { from: ymOf(new Date(Date.now() - idleDays * DAY_MS)), to: nowYm }
+      : kind === "FECHAMENTO" && closingIsPast
+        ? { from: ymOf(monthRange(month).end), to: nowYm }
+        : null;
+  const rangeKey = rangeSpec ? `${rangeSpec.from}..${rangeSpec.to}|${ownCompanyId}|${refreshTick}` : "";
+  const [rangeFetch, setRangeFetch] = useState<RangeFetch | null>(null);
+  const rangeCacheRef = useRef(new Map());   // `${ym}|${empresa}|${tick}` → { rows, capped }
+
+  useEffect(() => {
+    if (!rangeSpec) return;
+    let cancelled = false;
+    const months = monthsBetween(rangeSpec.from, rangeSpec.to);
+    setRangeFetch({ key: rangeKey, status: "loading", rows: [], capped: false, error: "", done: 0, total: months.length });
+    (async () => {
+      try {
+        const rows: MovementLog[] = [];
+        let capped = false;
+        for (let i = 0; i < months.length; i++) {
+          const cacheKey = `${months[i]}|${ownCompanyId}|${refreshTick}`;
+          let got = rangeCacheRef.current.get(cacheKey);
+          if (!got) {
+            got = await fetchMonthMovements(months[i], ownCompanyId);
+            rangeCacheRef.current.set(cacheKey, got);
+          }
+          rows.push(...got.rows);
+          if (got.capped) capped = true;
+          if (cancelled) return;
+          setRangeFetch({ key: rangeKey, status: "loading", rows: [], capped, error: "", done: i + 1, total: months.length });
+        }
+        if (!cancelled) setRangeFetch({ key: rangeKey, status: "ok", rows, capped, error: "", done: months.length, total: months.length });
+      } catch (err: any) {
+        console.error("[RELATÓRIOS] Erro ao buscar os movimentos dos últimos meses:", err);
+        if (!cancelled) setRangeFetch({ key: rangeKey, status: "error", rows: [], capped: false, error: fetchErrorText(err), done: 0, total: months.length });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [rangeKey]);
+
+  const rangeState: RangeFetch | null = rangeSpec && rangeFetch && rangeFetch.key === rangeKey ? rangeFetch : null;
+  const rangeLoading = !!rangeSpec && (!rangeState || rangeState.status === "loading");
+  const rangeFailed = !!rangeSpec && rangeState?.status === "error";
+  // Banco + lista ao vivo (o que acabou de acontecer), sem repetir.
+  const rangeRows: MovementLog[] = useMemo(() => {
+    if (!rangeSpec || rangeState?.status !== "ok") return [];
+    const startMs = monthRange(rangeSpec.from).start.getTime();
+    const byId = new Map<string, MovementLog>();
+    for (const m of rangeState.rows) byId.set(m.id, m);
+    for (const m of movements) if (toMillis(m.timestamp) >= startMs) byId.set(m.id, m);
+    return Array.from(byId.values());
+  }, [rangeState, movements, rangeKey]);
 
   const exitsState: ExitsFetch | null = exitsFetch && exitsFetch.key === exitsKey ? exitsFetch : null;
   const exitsLoading = needsExits && (!exitsState || exitsState.status === "loading");
@@ -911,6 +1017,156 @@ export default function ReportsCenter({
     return { rows, people: peopleList, ...totals };
   }, [exitsState, scopeCompanyIds, reportLine, itemById, reversedOperationKeys]);
 
+  // Produto de um movimento: pelo id gravado nele, senão pela loja + código
+  // (transferência não grava o id do produto).
+  const itemByCompanySku: Map<string, StockItem> = useMemo(() => {
+    const map = new Map<string, StockItem>();
+    for (const i of items) {
+      const k = `${i.companyId || ""}|${(i.sku || "").toUpperCase()}`;
+      if (!map.has(k)) map.set(k, i);
+    }
+    return map;
+  }, [items]);
+  const itemOfMovement = (m: MovementLog): StockItem | undefined =>
+    (m.stockItemId && itemById.get(m.stockItemId)) ||
+    itemByCompanySku.get(`${m.companyId || ""}|${(m.sku || "").toUpperCase()}`);
+
+  // ── Estoque parado ──
+  // Produto com saldo e SEM NENHUMA saída na janela: venda, baixa, garantia,
+  // transferência para outra loja e também a baixa que chega pela
+  // sincronização do ERP (nas lojas que vendem pelo ERP é assim que a venda
+  // aparece). Saída estornada não conta. Produto cadastrado dentro da janela
+  // fica fora: ainda não deu tempo de ficar parado.
+  const idle: IdleAgg = useMemo(() => {
+    const windowStart = Date.now() - idleDays * DAY_MS;
+    const empty: IdleAgg = { rows: [], units: 0, valueCost: 0, valuePrice: 0, missingCost: 0, scopeUnits: 0, windowStart, newSkipped: 0 };
+    if (kind !== "PARADO" || rangeState?.status !== "ok") return empty;
+    const reversed = new Set<string>();
+    for (const m of rangeRows) if (m.reversalOf) reversed.add(m.reversalOf);
+    const lastOut = new Map<string, number>();   // produto → última saída dentro da janela
+    for (const m of rangeRows) {
+      if (m.reversalOf || (Number(m.quantity) || 0) >= 0) continue;
+      if (reversed.has(m.operationId || `solo:${m.id}`)) continue;
+      const t = toMillis(m.timestamp);
+      if (t < windowStart) continue;
+      const it = itemOfMovement(m);
+      if (it && (lastOut.get(it.id) || 0) < t) lastOut.set(it.id, t);
+    }
+    const rows: IdleRow[] = [];
+    let scopeUnits = 0, newSkipped = 0, units = 0, valueCost = 0, valuePrice = 0, missingCost = 0;
+    for (const it of items) {
+      if (!scopeCompanyIds.has(it.companyId || "")) continue;
+      if (reportLine && !inLineScope(it, reportLine)) continue;
+      const qty = Number(it.quantity) || 0;
+      if (qty <= 0) continue;
+      scopeUnits += qty;
+      if (lastOut.has(it.id)) continue;
+      const created = toMillis(it.createdAt);
+      if (created > windowStart) { newSkipped += 1; continue; }
+      const cost = canSeeCost && Number(it.costPrice) > 0 ? Number(it.costPrice) : 0;
+      const price = Number(it.priceCash ?? it.price) || 0;
+      rows.push({ item: it, qty, created, cost, price });
+      units += qty;
+      valueCost += qty * cost;
+      valuePrice += qty * price;
+      if (canSeeCost && !cost) missingCost += 1;
+    }
+    // O que mais prende dinheiro primeiro.
+    rows.sort((a, b) =>
+      (canSeeCost ? b.qty * b.cost - a.qty * a.cost : 0) || b.qty * b.price - a.qty * a.price || (a.item.sku || "").localeCompare(b.item.sku || "")
+    );
+    return { rows, units, valueCost, valuePrice, missingCost, scopeUnits, windowStart, newSkipped };
+  }, [kind, rangeState, rangeRows, items, scopeCompanyIds, reportLine, idleDays, canSeeCost, itemById, itemByCompanySku]);
+
+  // ── Fechamento do mês ──
+  // Saldo no fim do mês = saldo de hoje − tudo o que mudou depois (cada
+  // movimento grava a quantidade com sinal). Conferência: o primeiro
+  // movimento depois do fechamento gravou o saldo que o produto ficou; menos
+  // a quantidade dele, é o saldo daquele dia. Se a conta e o gravado não
+  // batem, alguma mudança ficou sem movimento — a linha sai marcada.
+  // Produto excluído depois do fechamento volta pela conta dos movimentos.
+  const closing: ClosingAgg = useMemo(() => {
+    const closingAt = closingIsPast ? monthRange(month).end.getTime() : Date.now();
+    const empty: ClosingAgg = { rows: [], closingAt, open: !closingIsPast, units: 0, valueCost: 0, valuePrice: 0, missingCost: 0, divergent: 0, negative: 0, perCompany: [] };
+    if (kind !== "FECHAMENTO") return empty;
+    if (closingIsPast && rangeState?.status !== "ok") return empty;
+    const after = closingIsPast ? rangeRows.filter(m => toMillis(m.timestamp) >= closingAt) : [];
+    const perItem = new Map<string, MovementLog[]>();
+    const ghosts = new Map<string, MovementLog[]>();   // empresa|código de produto que não existe mais
+    for (const m of after) {
+      const it = itemOfMovement(m);
+      if (it) {
+        const list = perItem.get(it.id) || [];
+        list.push(m);
+        perItem.set(it.id, list);
+      } else {
+        const k = `${m.companyId || ""}|${(m.sku || "").toUpperCase()}`;
+        const list = ghosts.get(k) || [];
+        list.push(m);
+        ghosts.set(k, list);
+      }
+    }
+    const sumOf = (list: MovementLog[]) => list.reduce((acc, m) => acc + (Number(m.quantity) || 0), 0);
+    const checkOf = (list: MovementLog[], qtyThen: number): number | null => {
+      if (list.length === 0 || list.some(m => m.rebuilt)) return null;   // regularizada: saldo da época não existe
+      const sorted = [...list].sort((a, b) => toMillis(a.timestamp) - toMillis(b.timestamp));
+      if (sorted.length > 1 && toMillis(sorted[0].timestamp) === toMillis(sorted[1].timestamp)) return null;   // mesma hora: ordem incerta
+      const recorded = (Number(sorted[0].balanceAfter) || 0) - (Number(sorted[0].quantity) || 0);
+      return recorded === qtyThen ? null : recorded;
+    };
+    const rows: ClosingRow[] = [];
+    for (const it of items) {
+      if (!scopeCompanyIds.has(it.companyId || "")) continue;
+      if (reportLine && !inLineScope(it, reportLine)) continue;
+      const list = perItem.get(it.id) || [];
+      const qtyNow = Number(it.quantity) || 0;
+      const qtyThen = qtyNow - sumOf(list);
+      const recorded = checkOf(list, qtyThen);
+      if (qtyThen === 0 && recorded === null) continue;   // não tinha nada naquele dia
+      rows.push({
+        key: it.id, companyId: it.companyId || "", companyName: it.companyName || "", sku: it.sku || "",
+        description: `${it.brand || ""} ${it.model || ""}`.trim(), size: it.size || "",
+        qtyThen, qtyNow, deleted: false, recorded,
+        cost: canSeeCost && Number(it.costPrice) > 0 ? Number(it.costPrice) : 0,
+        price: Number(it.priceCash ?? it.price) || 0
+      });
+    }
+    for (const [k, list] of ghosts) {
+      const m = list[0];
+      if (!scopeCompanyIds.has(m.companyId || "")) continue;
+      if (reportLine && !inLineScope(m, reportLine)) continue;
+      const qtyThen = 0 - sumOf(list);
+      if (qtyThen === 0) continue;
+      rows.push({
+        key: `ghost:${k}`, companyId: m.companyId || "", companyName: m.companyName || "", sku: m.sku || "",
+        description: `${m.brand || ""} ${m.model || ""}`.trim(), size: m.size || "",
+        qtyThen, qtyNow: 0, deleted: true, recorded: checkOf(list, qtyThen), cost: 0, price: 0
+      });
+    }
+    rows.sort((a, b) => a.companyName.localeCompare(b.companyName) || a.sku.localeCompare(b.sku));
+
+    let units = 0, valueCost = 0, valuePrice = 0, missingCost = 0, divergent = 0, negative = 0;
+    const byCompany = new Map<string, { name: string; products: number; units: number; valueCost: number; valuePrice: number }>();
+    for (const r of rows) {
+      if (r.recorded !== null) divergent += 1;
+      if (r.qtyThen < 0) { negative += 1; continue; }
+      units += r.qtyThen;
+      valueCost += r.qtyThen * r.cost;
+      valuePrice += r.qtyThen * r.price;
+      if (canSeeCost && !r.cost && r.qtyThen > 0) missingCost += 1;
+      const c = byCompany.get(r.companyId) || { name: r.companyName, products: 0, units: 0, valueCost: 0, valuePrice: 0 };
+      if (r.qtyThen > 0) c.products += 1;
+      c.units += r.qtyThen;
+      c.valueCost += r.qtyThen * r.cost;
+      c.valuePrice += r.qtyThen * r.price;
+      byCompany.set(r.companyId, c);
+    }
+    return {
+      rows, closingAt, open: !closingIsPast, units, valueCost, valuePrice, missingCost, divergent, negative,
+      perCompany: Array.from(byCompany.values()).sort((a, b) => a.name.localeCompare(b.name))
+    };
+  }, [kind, month, closingIsPast, rangeState, rangeRows, items, scopeCompanyIds, reportLine, canSeeCost, itemById, itemByCompanySku]);
+
   // ── Por usuário / operador ──
   const perOperator = useMemo(() => {
     const byUser = new Map<string, { uid: string; name: string; entradas: number; saidas: number; entradasValor: number; saidasValor: number; movimentos: number; vendasValor: number }>();
@@ -942,7 +1198,7 @@ export default function ReportsCenter({
   };
 
   const kindInfo = REPORT_KINDS.find(k => k.kind === kind)!;
-  const showMonth = kind !== "ESTOQUE" && kind !== "INVENTARIO_VALORIZADO" && kind !== "CRITICOS";
+  const showMonth = kind !== "ESTOQUE" && kind !== "INVENTARIO_VALORIZADO" && kind !== "CRITICOS" && kind !== "PARADO";
   const companyLine = scopeCompanies.length === 0
     ? "NENHUMA FILIAL SELECIONADA"
     : scopeCompanies.length === companies.length && companies.length > 1
@@ -967,8 +1223,8 @@ export default function ReportsCenter({
           <button
             type="button"
             onClick={handlePrint}
-            disabled={scopeCompanies.length === 0 || monthLoading || exitsLoading}
-            title={monthLoading || exitsLoading ? "Espere terminar a busca do mês" : undefined}
+            disabled={scopeCompanies.length === 0 || monthLoading || exitsLoading || rangeLoading}
+            title={monthLoading || exitsLoading || rangeLoading ? "Espere terminar a busca no banco" : undefined}
             className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-gold-400 text-xs font-black uppercase tracking-wider hover:bg-slate-800 disabled:opacity-40 cursor-pointer shadow-md"
           >
             <Printer size={15} /> Imprimir relatório
@@ -976,7 +1232,7 @@ export default function ReportsCenter({
         </div>
 
         {/* Tipo */}
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2">
+        <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-6 gap-2">
           {REPORT_KINDS.filter(k => k.kind !== "APROVACOES" || canDecide).map(k => (
             <button
               key={k.kind}
@@ -1037,6 +1293,30 @@ export default function ReportsCenter({
             </div>
           )}
 
+          {kind === "PARADO" && (
+            <div className="w-full sm:w-auto">
+              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5 flex items-center gap-1">
+                <CalendarDays size={11} /> Sem saída há
+              </label>
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Dias sem saída">
+                {IDLE_OPTIONS.map(d => (
+                  <button
+                    key={d}
+                    type="button"
+                    data-idle={d}
+                    aria-pressed={idleDays === d}
+                    onClick={() => setIdleDays(d)}
+                    className={`px-3 py-2 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                      idleDays === d ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    {d} dias
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Linha: carga não se mistura com passeio no papel */}
           <div className="w-full md:w-auto">
             <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5 flex items-center gap-1">
@@ -1074,6 +1354,40 @@ export default function ReportsCenter({
             )}
           </div>
         </div>
+
+        {/* Situação da busca de vários meses (Estoque parado e Fechamento) */}
+        {rangeSpec && (
+          <div
+            data-month-status={rangeLoading ? "loading" : rangeFailed ? "error" : "ok"}
+            className={`flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 text-[10px] font-bold ${
+              rangeFailed ? "border-amber-300 bg-amber-50 text-amber-800" : "border-slate-200 bg-slate-50 text-slate-600"
+            }`}
+          >
+            {rangeLoading ? (
+              <>
+                <Loader2 size={12} className="animate-spin" />
+                Buscando os movimentos de {monthLabel(rangeSpec.from)} até hoje no banco…
+                {rangeState && rangeState.total > 1 && ` (${rangeState.done} de ${rangeState.total} meses)`}
+              </>
+            ) : rangeFailed ? (
+              <span>Não consegui buscar os movimentos ({rangeState?.error}). Este relatório precisa do histórico: tente "Atualizar".</span>
+            ) : (
+              <span>
+                {rangeRows.length.toLocaleString("pt-BR")} movimento(s) de {monthLabel(rangeSpec.from)} até hoje
+                {rangeState?.capped ? ` — algum mês passou de ${MONTH_FETCH_LIMIT.toLocaleString("pt-BR")} movimentos e veio cortado: confira antes de usar` : ""}.
+              </span>
+            )}
+            {!rangeLoading && (
+              <button
+                type="button"
+                onClick={() => setRefreshTick(t => t + 1)}
+                className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[10px] font-black uppercase tracking-wider text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                <RefreshCw size={11} /> Atualizar
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Situação da busca do mês (só na tela) */}
         {needsMonth && (
@@ -1207,10 +1521,18 @@ export default function ReportsCenter({
 
         {scopeCompanies.length === 0 ? (
           <p className="text-center text-slate-400 text-sm font-bold py-8">Selecione ao menos uma filial.</p>
-        ) : monthLoading || exitsLoading ? (
+        ) : monthLoading || exitsLoading || rangeLoading ? (
           <p className="flex items-center justify-center gap-2 text-slate-400 text-sm font-bold py-8">
-            <Loader2 size={16} className="animate-spin" /> Buscando o mês inteiro…
+            <Loader2 size={16} className="animate-spin" /> {rangeLoading ? "Buscando o histórico…" : "Buscando o mês inteiro…"}
           </p>
+        ) : rangeFailed ? (
+          <p className="text-center text-amber-700 text-sm font-bold py-8">
+            Sem o histórico de movimentos este relatório não sai certo ({rangeState?.error}). Use "Atualizar" para tentar de novo.
+          </p>
+        ) : kind === "PARADO" ? (
+          <IdleSection data={idle} days={idleDays} canSeeCost={canSeeCost} capped={!!rangeState?.capped} />
+        ) : kind === "FECHAMENTO" ? (
+          <ClosingSection data={closing} canSeeCost={canSeeCost} capped={!!rangeState?.capped} />
         ) : kind === "ESTOQUE" ? (
           <StockSection rows={stockRows} scopeCompanies={scopeCompanies} totals={stockTotals} canSeeCost={canSeeCost} title="" />
         ) : kind === "CRITICOS" ? (
@@ -2196,6 +2518,203 @@ function ApprovalsSection({ data, month }: { data: ApprovalsAgg; month: string }
           Valor = preço informado no pedido.
         </p>
         {data.rows.some(r => r.partial) && <p>≈ Pedido com pneus das duas linhas: aqui entra só a parte da linha escolhida.</p>}
+      </div>
+    </>
+  );
+}
+
+// ── Estoque parado ──
+interface IdleRow { item: StockItem; qty: number; created: number; cost: number; price: number }
+interface IdleAgg {
+  rows: IdleRow[]; units: number; valueCost: number; valuePrice: number; missingCost: number;
+  scopeUnits: number; windowStart: number; newSkipped: number;
+}
+
+function IdleSection({ data, days, canSeeCost, capped }: { data: IdleAgg; days: number; canSeeCost: boolean; capped: boolean }) {
+  const since = new Date(data.windowStart).toLocaleDateString("pt-BR");
+  const share = data.scopeUnits > 0 ? (data.units / data.scopeUnits) * 100 : 0;
+  return (
+    <>
+      {capped && <TruncatedNote />}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+        <SummaryCard label={`Parados há mais de ${days} dias`} value={String(data.rows.length)} sub={`produto(s) · sem saída desde ${since}`} />
+        <SummaryCard label="Unidades paradas" value={String(data.units)} sub={`${share.toFixed(1).replace(".", ",")}% das unidades em estoque`} />
+        {canSeeCost && <SummaryCard label="Dinheiro parado (custo)" value={fmtMoney(data.valueCost)} sub={data.missingCost > 0 ? `+ ${data.missingCost} produto(s) sem custo` : undefined} />}
+        <SummaryCard label="Valor parado (à vista)" value={fmtMoney(data.valuePrice)} />
+      </div>
+      <table data-table="parados" className="w-full border-collapse text-[9px]">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Código</th>
+            <th className="py-1 px-2">Medida</th>
+            <th className="py-1 px-2">Descrição</th>
+            <th className="py-1 px-2">Filial</th>
+            <th className="py-1 px-1 text-center">Saldo</th>
+            <th className="py-1 px-2">Cadastrado em</th>
+            {canSeeCost && <th className="py-1 px-1 text-right">Custo un.</th>}
+            {canSeeCost && <th className="py-1 px-1 text-right">Parado a custo</th>}
+            <th className="py-1 px-1 text-right">Parado à vista</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.rows.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhum produto com saldo e sem saída há mais de {days} dias. 👍</td></tr>
+          ) : data.rows.map((r, i) => (
+            <tr key={r.item.id} className={i % 2 ? "bg-slate-50" : ""}>
+              <td className="py-1 px-2 font-mono font-bold">{r.item.sku}</td>
+              <td className="py-1 px-2 font-mono">{r.item.size}</td>
+              <td className="py-1 px-2">{`${r.item.brand || ""} ${r.item.model || ""}`.trim()}</td>
+              <td className="py-1 px-2">{r.item.companyName || ""}</td>
+              <td className="py-1 px-1 text-center font-black">{r.qty}</td>
+              <td className="py-1 px-2">{r.created ? new Date(r.created).toLocaleDateString("pt-BR") : "—"}</td>
+              {canSeeCost && <td className="py-1 px-1 text-right font-mono">{r.cost > 0 ? fmtMoney(r.cost) : <span className="italic text-slate-400">sem custo</span>}</td>}
+              {canSeeCost && <td className="py-1 px-1 text-right font-mono font-black">{r.cost > 0 ? fmtMoney(r.qty * r.cost) : "—"}</td>}
+              <td className="py-1 px-1 text-right font-mono">{fmtMoney(r.qty * r.price)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr className="bg-slate-100 font-black border-t-2 border-slate-900">
+            <td colSpan={4} className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">{data.rows.length} produto(s) parado(s)</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{data.units}</td>
+            <td />
+            {canSeeCost && <td />}
+            {canSeeCost && <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(data.valueCost)}</td>}
+            <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(data.valuePrice)}</td>
+          </tr>
+        </tfoot>
+      </table>
+      <div className="mt-2 space-y-0.5 text-[8px] font-semibold text-slate-500">
+        <p>
+          Parado = com saldo e sem NENHUMA saída desde {since}: venda, baixa, garantia, transferência para outra loja ou baixa que chegou pela
+          sincronização com o ERP (nas lojas que vendem pelo ERP, é assim que a venda aparece). Saída estornada não conta.
+        </p>
+        {data.newSkipped > 0 && <p>{data.newSkipped} produto(s) cadastrado(s) depois de {since} ficaram fora: ainda não deu tempo de ficarem parados.</p>}
+        {canSeeCost && <p>Custo e preço do cadastro de HOJE.</p>}
+      </div>
+    </>
+  );
+}
+
+// ── Fechamento do mês ──
+interface ClosingRow {
+  key: string; companyId: string; companyName: string; sku: string; description: string; size: string;
+  qtyThen: number; qtyNow: number; deleted: boolean;
+  recorded: number | null;   // saldo que o 1º movimento depois gravou, quando NÃO bate com a conta
+  cost: number; price: number;
+}
+interface ClosingAgg {
+  rows: ClosingRow[]; closingAt: number; open: boolean;
+  units: number; valueCost: number; valuePrice: number; missingCost: number; divergent: number; negative: number;
+  perCompany: { name: string; products: number; units: number; valueCost: number; valuePrice: number }[];
+}
+
+function ClosingSection({ data, canSeeCost, capped }: { data: ClosingAgg; canSeeCost: boolean; capped: boolean }) {
+  // Fim do dia do fechamento (o mês termina à meia-noite do dia 1º seguinte).
+  const dayStr = new Date(data.closingAt - (data.open ? 0 : 1)).toLocaleDateString("pt-BR");
+  const products = data.rows.filter(r => r.qtyThen > 0).length;
+  return (
+    <>
+      {capped && <TruncatedNote />}
+      {data.open ? (
+        <div className="mb-2 text-[9px] font-bold text-slate-600 border border-slate-300 bg-slate-50 rounded px-2 py-1">
+          Este mês ainda não fechou: o relatório mostra o saldo de AGORA ({dayStr}). Escolha um mês que já terminou para ver o fechamento.
+        </div>
+      ) : (
+        <div className="mb-2 text-[10px] font-black uppercase tracking-wider text-slate-700">Posição no fim do dia {dayStr}</div>
+      )}
+      {(data.divergent > 0 || data.negative > 0) && (
+        <div data-closing-warning className="mb-2 text-[8px] font-bold text-amber-800 border border-amber-300 bg-amber-50 rounded px-2 py-1">
+          ⚠ {data.divergent > 0 && `${data.divergent} produto(s) marcados com ≠: a conta não bate com o saldo gravado no primeiro movimento depois do fechamento — alguma mudança ficou sem movimento (ou uma transferência está sem regularizar). `}
+          {data.negative > 0 && `${data.negative} produto(s) com saldo negativo na conta ficaram fora dos totais. `}
+          Confira esses antes de mandar ao contador.
+        </div>
+      )}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+        <SummaryCard label="Produtos com saldo" value={String(products)} />
+        <SummaryCard label="Unidades" value={String(data.units)} />
+        {canSeeCost && <SummaryCard label="Valor a custo" value={fmtMoney(data.valueCost)} sub={data.missingCost > 0 ? `+ ${data.missingCost} produto(s) sem custo` : undefined} />}
+        <SummaryCard label="Valor à vista" value={fmtMoney(data.valuePrice)} />
+      </div>
+
+      {data.perCompany.length > 1 && (
+        <table data-table="fechamento-filiais" className="w-full border-collapse text-[9px] mb-3">
+          <thead>
+            <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+              <th className="py-1 px-2">Filial</th>
+              <th className="py-1 px-1 text-center">Produtos</th>
+              <th className="py-1 px-1 text-center">Unidades</th>
+              {canSeeCost && <th className="py-1 px-1 text-right">Valor a custo</th>}
+              <th className="py-1 px-1 text-right">Valor à vista</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.perCompany.map((c, i) => (
+              <tr key={c.name} className={i % 2 ? "bg-slate-50" : ""}>
+                <td className="py-1 px-2 font-bold">{c.name}</td>
+                <td className="py-1 px-1 text-center">{c.products}</td>
+                <td className="py-1 px-1 text-center font-black">{c.units}</td>
+                {canSeeCost && <td className="py-1 px-1 text-right font-mono">{fmtMoney(c.valueCost)}</td>}
+                <td className="py-1 px-1 text-right font-mono">{fmtMoney(c.valuePrice)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      <table data-table="fechamento" className="w-full border-collapse text-[9px]">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Filial</th>
+            <th className="py-1 px-2">Código</th>
+            <th className="py-1 px-2">Medida</th>
+            <th className="py-1 px-2">Descrição</th>
+            <th className="py-1 px-1 text-center">Saldo em {dayStr}</th>
+            <th className="py-1 px-1 text-center">Hoje</th>
+            {canSeeCost && <th className="py-1 px-1 text-right">Custo un.</th>}
+            {canSeeCost && <th className="py-1 px-1 text-right">Valor a custo</th>}
+            <th className="py-1 px-1 text-right">Valor à vista</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.rows.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhum produto com saldo em {dayStr}.</td></tr>
+          ) : data.rows.map((r, i) => (
+            <tr key={r.key} data-closing={r.recorded !== null ? "diverge" : r.deleted ? "excluido" : "ok"} className={`${i % 2 ? "bg-slate-50" : ""} ${r.recorded !== null || r.qtyThen < 0 ? "text-amber-800" : ""}`}>
+              <td className="py-1 px-2">{r.companyName}</td>
+              <td className="py-1 px-2 font-mono font-bold">{r.sku}</td>
+              <td className="py-1 px-2 font-mono">{r.size}</td>
+              <td className="py-1 px-2">
+                {r.description}
+                {r.deleted && <span className="ml-1 text-[8px] italic text-slate-500">(excluído depois)</span>}
+              </td>
+              <td className="py-1 px-1 text-center font-black" title={r.recorded !== null ? `O primeiro movimento depois do fechamento gravou ${r.recorded} un` : undefined}>
+                {r.qtyThen}{r.recorded !== null && <span className="ml-1 text-[8px]">≠ {r.recorded}</span>}
+              </td>
+              <td className="py-1 px-1 text-center text-slate-500">{r.deleted ? "—" : r.qtyNow}</td>
+              {canSeeCost && <td className="py-1 px-1 text-right font-mono">{r.cost > 0 ? fmtMoney(r.cost) : <span className="italic text-slate-400">{r.deleted ? "—" : "sem custo"}</span>}</td>}
+              {canSeeCost && <td className="py-1 px-1 text-right font-mono">{r.cost > 0 && r.qtyThen > 0 ? fmtMoney(r.qtyThen * r.cost) : "—"}</td>}
+              <td className="py-1 px-1 text-right font-mono">{r.price > 0 && r.qtyThen > 0 ? fmtMoney(r.qtyThen * r.price) : "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr className="bg-slate-100 font-black border-t-2 border-slate-900">
+            <td colSpan={4} className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">{products} produto(s)</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{data.units}</td>
+            <td />
+            {canSeeCost && <td />}
+            {canSeeCost && <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(data.valueCost)}</td>}
+            <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(data.valuePrice)}</td>
+          </tr>
+        </tfoot>
+      </table>
+      <div className="mt-2 space-y-0.5 text-[8px] font-semibold text-slate-500">
+        <p>
+          Saldo do dia = saldo de hoje menos tudo o que entrou e saiu depois (cada entrada, saída, transferência, ajuste e estorno fica gravado com a data).
+          Produto excluído depois do fechamento volta pela conta dos movimentos, sem valor (o cadastro dele não existe mais).
+          {canSeeCost ? " Custo e preço do cadastro de HOJE." : " Preço do cadastro de HOJE."}
+        </p>
       </div>
     </>
   );
