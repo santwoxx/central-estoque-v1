@@ -3,11 +3,11 @@ import { flushSync } from "react-dom";
 import { collection, getDocs, limit, orderBy, query, where, Timestamp } from "firebase/firestore";
 import { db } from "../firebase";
 import { printReport } from "../utils/printReport";
-import { CalendarDays, Printer, RotateCcw, Store, User, ChevronDown, ChevronUp, Loader2, RefreshCw } from "lucide-react";
+import { CalendarDays, Printer, RotateCcw, Store, User, ChevronDown, ChevronUp, Loader2, RefreshCw, Layers } from "lucide-react";
 import { Company, MovementLog, StockItem, UserProfile, CalculationAssumptions } from "../types";
 import { formatBRL, isLowStock, mapMovementDoc, toMillis } from "../utils";
 import { isCostStaff } from "../utils/privateCosts";
-import { inLineScope, type LineScope } from "../utils/lineScope";
+import { inLineScope, LINE_SCOPES, normalizeLineScope, type LineScope } from "../utils/lineScope";
 import {
   ASSUMPTION_LABELS,
   DEFAULT_CALCULATION_ASSUMPTIONS,
@@ -25,10 +25,17 @@ import {
 // Tipos separados, imprimíveis (A4, cabeçalho, totais, rodapé, página):
 //   1. Estoque              — lista de produtos e saldo
 //   2. Movimentações        — entradas/saídas do mês
-//   3. Inventário valorizado— saldo × preço (e × custo, só para quem vê custo)
-//   4. Estoque crítico/zerado
-//   5. Vendas / Faturamento mensal — com PREMISSAS DE CÁLCULO
-//   6. Por usuário / operador
+//   3. Compras / Entradas   — por fornecedor e por nota (NF/pedido) no mês
+//   4. Inventário valorizado— saldo × preço (e × custo, só para quem vê custo)
+//   5. Estoque crítico/zerado
+//   6. Vendas / Faturamento mensal — com PREMISSAS DE CÁLCULO (e lucro, para
+//      quem vê custo)
+//   7. Por usuário / operador
+//
+// Linha: todos os relatórios podem sair só da CARGA ou só do PASSEIO (e
+// demais), com a mesma regra do perfil "Só Carga" (utils/lineScope.ts) — a
+// carga não se mistura com o passeio no papel. Quem atua numa linha só fica
+// sempre nela.
 //
 // Premissas de cálculo (seção do relatório mensal):
 //   Valem para qualquer mês. Alterar um valor recalcula o relatório.
@@ -42,6 +49,7 @@ import {
 type ReportKind =
   | "ESTOQUE"
   | "MOVIMENTACOES"
+  | "COMPRAS"
   | "INVENTARIO_VALORIZADO"
   | "CRITICOS"
   | "VENDAS_MENSAL"
@@ -50,6 +58,7 @@ type ReportKind =
 const REPORT_KINDS: { kind: ReportKind; label: string; description: string }[] = [
   { kind: "ESTOQUE", label: "Estoque", description: "Lista de produtos e saldo por filial." },
   { kind: "MOVIMENTACOES", label: "Movimentações", description: "Entradas e saídas do mês escolhido." },
+  { kind: "COMPRAS", label: "Compras / Entradas", description: "Por fornecedor e por nota (NF/pedido) no mês." },
   { kind: "INVENTARIO_VALORIZADO", label: "Inventário valorizado", description: "Saldo × preço (e × custo, quando você vê custo)." },
   { kind: "CRITICOS", label: "Estoque crítico / zerados", description: "Produtos abaixo do mínimo ou zerados." },
   { kind: "VENDAS_MENSAL", label: "Vendas / Faturamento mensal", description: "Só Itabuna Pneus · mês escolhido + Premissas de cálculo." },
@@ -83,6 +92,8 @@ interface ReportsCenterProps {
 const MONTH_FETCH_LIMIT = 5000;
 // O Firestore aceita até 30 valores num filtro "in".
 const IN_CHUNK = 30;
+// Linha escolhida para os relatórios, guardada no aparelho.
+const LINE_STORAGE_KEY = "cs.relatorios.linha";
 
 interface MonthFetch {
   key: string;
@@ -227,12 +238,27 @@ export default function ReportsCenter({
     setCompanyIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   };
 
+  // ── Linha do relatório: todas, só carga, ou passeio e demais ──
+  // Mesma regra do perfil "Só Carga" (pneu de carga + câmara, protetor e roda
+  // de caminhão). Quem atua numa linha só fica presa nela; os outros escolhem,
+  // e a escolha fica guardada no aparelho.
+  const [chosenLine, setChosenLine] = useState<LineScope>(() => {
+    try { return normalizeLineScope(localStorage.getItem(LINE_STORAGE_KEY)); } catch { return ""; }
+  });
+  const chooseLine = (value: LineScope) => {
+    setChosenLine(value);
+    try { localStorage.setItem(LINE_STORAGE_KEY, value); } catch { /* vale só nesta tela */ }
+  };
+  const reportLine: LineScope = lineScope || chosenLine;
+  const reportLineLabel = reportLine ? (LINE_SCOPES.find(s => s.value === reportLine)?.label || "") : "";
+
   // ── Estoque consolidado (só docs das filiais selecionadas) ──
   const stockRows = useMemo((): ConsolidatedRow[] => {
     const bySku = new Map<string, ConsolidatedRow>();
     for (const item of items) {
       const companyId = item.companyId || "";
       if (!scopeCompanyIds.has(companyId)) continue;
+      if (reportLine && !inLineScope(item, reportLine)) continue;
       const sku = item.sku || item.id;
       let row = bySku.get(sku);
       if (!row) {
@@ -267,7 +293,7 @@ export default function ReportsCenter({
     return Array.from(bySku.values())
       .filter(r => r.anyDoc)
       .sort((a, b) => a.sku.localeCompare(b.sku));
-  }, [items, scopeCompanyIds]);
+  }, [items, scopeCompanyIds, reportLine]);
 
   const stockTotals = useMemo(() => {
     let units = 0, valueCash = 0, valueInstallment = 0, valueCost = 0, costKnown = 0;
@@ -293,7 +319,7 @@ export default function ReportsCenter({
   // e é a mesma consulta que o App usa para a lista ao vivo.
   const globalReader = isAdmin || user.role === "vendedor" || !user.companyId;
   const ownCompanyId = globalReader ? "" : (user.companyId || "");
-  const needsMonth = kind === "MOVIMENTACOES" || kind === "VENDAS_MENSAL" || kind === "POR_USUARIO";
+  const needsMonth = kind === "MOVIMENTACOES" || kind === "COMPRAS" || kind === "VENDAS_MENSAL" || kind === "POR_USUARIO";
   const [refreshTick, setRefreshTick] = useState(0);
   const monthKey = `${month}|${ownCompanyId}|${refreshTick}`;
   const [monthFetch, setMonthFetch] = useState<MonthFetch | null>(null);
@@ -377,31 +403,38 @@ export default function ReportsCenter({
   // aviso antigo de que pode faltar histórico.
   const monthTruncated = monthFailed ? !!movementsTruncated : !!monthState?.capped;
 
-  // Produto de cada movimento, para a linha (carga/passeio) vir da ficha.
-  const itemById = useMemo(() => new Map(items.map(i => [i.id, i])), [items]);
-  const inUserLine = (m: MovementLog) =>
-    !lineScope || inLineScope((m.stockItemId && itemById.get(m.stockItemId)) || m, lineScope);
+  // Produto de cada movimento: a linha (carga/passeio) vem da ficha, e o custo
+  // (relatórios de compras e de lucro) também.
+  const itemById: Map<string, StockItem> = useMemo(() => new Map(items.map(i => [i.id, i])), [items]);
+  const inReportLine = (m: MovementLog) =>
+    !reportLine || inLineScope((m.stockItemId && itemById.get(m.stockItemId)) || m, reportLine);
 
   // Todos os movimentos do mês (de todas as filiais que a pessoa enxerga),
   // INCLUSIVE as linhas de estorno: banco + lista ao vivo, sem repetir.
-  const monthMovements: MovementLog[] = useMemo(() => {
+  const monthMovementsAll: MovementLog[] = useMemo(() => {
     const byId = new Map<string, MovementLog>();
     if (monthState?.status === "ok") {
-      for (const m of monthState.rows) if (inUserLine(m)) byId.set(m.id, m);
+      for (const m of monthState.rows) byId.set(m.id, m);
     }
     for (const m of movements) if (inMonth(toMillis(m.timestamp), month)) byId.set(m.id, m);
     return Array.from(byId.values());
-  }, [monthState, movements, month, lineScope, itemById]);
+  }, [monthState, movements, month]);
+  // Os mesmos, só na linha do relatório.
+  const monthMovements: MovementLog[] = useMemo(
+    () => (reportLine ? monthMovementsAll.filter(inReportLine) : monthMovementsAll),
+    [monthMovementsAll, reportLine, itemById]
+  );
 
   // Operações estornadas: as que têm um movimento de estorno apontando para
-  // elas — no mês, na lista ao vivo ou encontrado pela conferência acima.
+  // elas — no mês, na lista ao vivo ou encontrado pela conferência acima. Vale
+  // a operação inteira, de qualquer linha.
   const reversedOperationKeys: Set<string> = useMemo(() => {
     const set = new Set<string>();
-    for (const m of monthMovements) if (m.reversalOf) set.add(m.reversalOf);
+    for (const m of monthMovementsAll) if (m.reversalOf) set.add(m.reversalOf);
     for (const m of movements) if (m.reversalOf) set.add(m.reversalOf);
     for (const id of monthState?.reversedLater || []) set.add(id);
     return set;
-  }, [monthMovements, movements, monthState]);
+  }, [monthMovementsAll, movements, monthState]);
 
   const opKeyOf = (m: MovementLog) => m.operationId || `solo:${m.id}`;
   const isReversedOp = (m: MovementLog) => reversedOperationKeys.has(opKeyOf(m));
@@ -434,50 +467,84 @@ export default function ReportsCenter({
     (!!m.companyId && itabunaCompanyIds.has(m.companyId)) || isItabunaPneusName(m.companyName);
 
   // Vendas da Itabuna Pneus no mês (ignora o seletor de filial: este cálculo
-  // é só desta empresa; reversões fora; o mês inteiro, buscado no banco).
+  // é só desta empresa; reversões fora; o mês inteiro, buscado no banco). De
+  // TODAS as linhas: a venda que mistura carga e passeio precisa do valor
+  // inteiro para dividir a forma de pagamento (ver `sales`).
   const itabunaMonthSales: MovementLog[] = useMemo(() =>
-    monthMovements.filter(m =>
+    monthMovementsAll.filter(m =>
       !m.reversalOf &&
       isItabunaMovement(m)
     ),
-    [monthMovements, itabunaCompanyIds]
+    [monthMovementsAll, itabunaCompanyIds]
   );
 
+  // Custo de UM pneu pelo cadastro (0 = não informado). Travado em quem vê
+  // custo: enquanto a regra de stock_costs não estiver publicada, ainda há
+  // produto com custo no documento público, e o vendedor o receberia.
+  const unitCostOf = (stockItemId?: string) => {
+    if (!canSeeCost) return 0;
+    const item = stockItemId ? itemById.get(stockItemId) : undefined;
+    return item && Number(item.costPrice) > 0 ? Number(item.costPrice) : 0;
+  };
+
   // ── Vendas / Faturamento mensal ──
-  const sales = useMemo(() => {
-    const byOp = new Map<string, { key: string; millis: number; company: string; operatorUid: string; operator: string; amount: number; payments?: any; units: number }>();
+  const sales: SalesAgg = useMemo(() => {
+    const byOp = new Map<string, SaleRow & { fullAmount: number; inLine: boolean }>();
     for (const m of itabunaMonthSales) {   // SÓ Itabuna Pneus — as outras filiais não usam este cálculo
       if (m.type !== "SAIDA") continue;
       if ((m.operationReason || "").trim() !== "Venda") continue;
       const key = m.operationId || `solo:${m.id}`;
       if (reversedOperationKeys.has(key)) continue;               // venda estornada não conta
-      const existing = byOp.get(key);
       const amount = Number(m.totalAmount) || 0;
-      const units = Math.abs(Number(m.quantity) || 0);
-      if (existing) {
-        existing.amount += amount;
-        existing.units += units;
-        if (!existing.payments && m.payments) existing.payments = m.payments;
-      } else {
-        byOp.set(key, {
+      let row = byOp.get(key);
+      if (!row) {
+        row = {
           key,
           millis: toMillis(m.timestamp),
           company: m.companyName || "",
           operatorUid: m.requestedByUid || m.userId || "",
           operator: m.requestedByName || m.userEmail || "—",
-          amount,
-          units,
-          payments: m.payments
-        });
+          amount: 0, units: 0, payments: m.payments,
+          partial: false, cost: 0, costComplete: true,
+          fullAmount: 0, inLine: false
+        };
+        byOp.set(key, row);
       }
+      row.fullAmount += amount;
+      if (!row.payments && m.payments) row.payments = m.payments;
+      // Pneu fora da linha do relatório: não entra, mas a venda fica marcada
+      // como parte de uma venda maior.
+      if (!inReportLine(m)) { row.partial = true; continue; }
+      row.inLine = true;
+      const units = Math.abs(Number(m.quantity) || 0);
+      row.amount += amount;
+      row.units += units;
+      // Custo do que saiu, pelo custo ATUAL do cadastro (a venda não grava o
+      // custo do dia — ele é privado e o histórico de vendas não é).
+      const unitCost = unitCostOf(m.stockItemId);
+      row.cost += unitCost * units;
+      if (!unitCost) row.costComplete = false;
     }
-    const list = Array.from(byOp.values()).sort((a, b) => a.millis - b.millis);
+    const list: SaleRow[] = Array.from(byOp.values())
+      .filter(s => s.inLine)
+      .map(({ fullAmount, inLine, ...s }) => {
+        // Venda com carga e passeio juntos, vista numa linha só: a forma de
+        // pagamento é da venda inteira, então vai dividida na proporção do
+        // valor — senão a taxa sairia sobre o que não está no relatório.
+        if (!s.partial || fullAmount <= 0) return s;
+        const share = s.amount / fullAmount;
+        return { ...s, payments: sanitizePayments(s.payments).map(p => ({ ...p, amount: p.amount * share })) };
+      })
+      .sort((a, b) => a.millis - b.millis);
 
     let totalSales = 0, totalUnits = 0, totalTax = 0, totalFees = 0;
     let netWithInfo = 0, salesWithPaymentInfo = 0, salesWithoutPaymentInfo = 0;
     const paymentMix = new Map<string, number>();   // forma → valor pago
     let operationsNotCovering = 0;
     const taxRate = Number(assumptions.impostoSobreVenda) || 0;
+    // Lucro: só das vendas em que TODO pneu tem custo no cadastro. Venda sem
+    // custo fica fora (e é contada), nunca entra como custo zero.
+    let costTotal = 0, salesWithCost = 0, netWithCost = 0, salesWithoutCost = 0;
 
     for (const s of list) {
       totalSales += s.amount;
@@ -496,6 +563,15 @@ export default function ReportsCenter({
       } else {
         salesWithoutPaymentInfo += s.amount;
       }
+      if (s.costComplete) {
+        costTotal += s.cost;
+        salesWithCost += s.amount;
+        // Mesmo líquido do relatório: venda − imposto − taxa (taxa 0 quando a
+        // forma de pagamento não foi informada, como no total do mês).
+        netWithCost += s.amount - calc.taxAmount - (calc.feeAmount || 0);
+      } else {
+        salesWithoutCost += 1;
+      }
     }
     // imposto incide sobre TODA venda do mês; taxa só sobre o que tem forma informada.
     const taxOnAll = totalSales * taxRate / 100;
@@ -505,9 +581,99 @@ export default function ReportsCenter({
       paymentMix: Array.from(paymentMix.entries()).sort((a, b) => b[1] - a[1]),
       taxOnAll,
       netOnSalesWithInfo: salesWithPaymentInfo - totalTax /* informativo */ ,
-      saleCount: list.length
+      saleCount: list.length,
+      costTotal, salesWithCost, netWithCost, salesWithoutCost,
+      profit: netWithCost - costTotal,
+      partialCount: list.filter(s => s.partial).length
     };
-  }, [itabunaMonthSales, reversedOperationKeys, assumptions]);
+  }, [itabunaMonthSales, reversedOperationKeys, assumptions, itemById, reportLine, canSeeCost]);
+
+  // ── Compras / Entradas do mês ──
+  // Compra = entrada com motivo "Compra / Reposição", cadastro de produto novo
+  // (que traz NF e fornecedor) e importação de nota. Devolução, garantia,
+  // sobra de inventário, transferência, restauração de backup e a
+  // sincronização com o ERP NÃO são compra. Estorno e entrada estornada saem.
+  const purchases: PurchasesAgg = useMemo(() => {
+    const notes = new Map<string, PurchaseNote>();
+    const suppliers = new Map<string, PurchaseSupplier>();
+    let units = 0, value = 0, estimatedValue = 0, unknownValueLines = 0, lines = 0, reversedLeftOut = 0;
+    // Mesmo texto, com ou sem espaço/ponto/traço: "NF 1234" = "nf-1234".
+    const docKey = (s: string) => s.toUpperCase().replace(/[^0-9A-Z]/g, "");
+
+    // Em ordem de data: a nota mostra o número, o fornecedor e quem lançou
+    // como no PRIMEIRO lançamento dela.
+    const ordered = [...scopedMonthAll].sort((a, b) => toMillis(a.timestamp) - toMillis(b.timestamp));
+    for (const m of ordered) {
+      if (m.reversalOf) continue;                       // a linha do estorno
+      const origin = purchaseOriginOf(m);
+      if (!origin) continue;
+      if (isReversedOp(m)) { reversedLeftOut += 1; continue; }   // compra estornada
+
+      const qty = Math.abs(Number(m.quantity) || 0);
+      const recorded = Number(m.totalAmount) > 0
+        ? Number(m.totalAmount)
+        : Number(m.unitPrice) > 0 ? Number(m.unitPrice) * qty : 0;
+      // Sem valor na entrada (cadastro e importação não gravam valor): o custo
+      // do cadastro dá uma estimativa, marcada com *.
+      const estimate = recorded > 0 ? 0 : unitCostOf(m.stockItemId) * qty;
+      const lineValue = recorded || estimate;
+      lines += 1;
+      units += qty;
+      value += lineValue;
+      if (!recorded && estimate) estimatedValue += estimate;
+      if (!lineValue) unknownValueLines += 1;
+
+      const supplierName = (m.partyName || "").trim();
+      const docNumber = (m.docNumber || "").trim();
+      const millis = toMillis(m.timestamp);
+      // Uma nota: a mesma NF/pedido do mesmo fornecedor na mesma loja — junta
+      // o cadastro dos pneus novos (um movimento por produto) com a entrada
+      // dos que já existiam. Sem número: a operação de Entradas e Saídas, ou
+      // o mesmo fornecedor no mesmo dia.
+      const noteKey = docNumber
+        ? `nf|${m.companyId}|${docKey(docNumber)}|${supplierName.toUpperCase()}`
+        : m.operationId
+          ? `op|${m.operationId}`
+          : `dia|${m.companyId}|${supplierName.toUpperCase()}|${new Date(millis).toLocaleDateString("pt-BR")}`;
+      let note = notes.get(noteKey);
+      if (!note) {
+        note = {
+          key: noteKey, millis, docNumber, supplier: supplierName, company: m.companyName || "",
+          origins: [], lines: 0, units: 0, value: 0, estimated: false, unknown: false,
+          by: m.requestedByName || m.userEmail || "—", observation: ""
+        };
+        notes.set(noteKey, note);
+      }
+      note.lines += 1;
+      note.units += qty;
+      note.value += lineValue;
+      if (!note.origins.includes(origin)) note.origins.push(origin);
+      if (!recorded && estimate) note.estimated = true;
+      if (!lineValue) note.unknown = true;
+      if (!note.observation && m.observation) note.observation = m.observation.trim();
+
+      const supplierKey = supplierName.toUpperCase();
+      let sup = suppliers.get(supplierKey);
+      if (!sup) {
+        sup = { key: supplierKey, name: supplierName, noteKeys: new Set(), units: 0, value: 0, estimated: false, unknown: false };
+        suppliers.set(supplierKey, sup);
+      }
+      sup.noteKeys.add(noteKey);
+      sup.units += qty;
+      sup.value += lineValue;
+      if (!recorded && estimate) sup.estimated = true;
+      if (!lineValue) sup.unknown = true;
+    }
+
+    // Quem não vê custo não vê valor — e a ordem também não entrega o valor.
+    const byWeight = (a: PurchaseSupplier, b: PurchaseSupplier) =>
+      (canSeeCost ? b.value - a.value : 0) || b.units - a.units || a.name.localeCompare(b.name);
+    return {
+      notes: Array.from(notes.values()),   // já em ordem de data
+      suppliers: Array.from(suppliers.values()).sort(byWeight),
+      lines, units, value, estimatedValue, unknownValueLines, reversedLeftOut
+    };
+  }, [scopedMonthAll, reversedOperationKeys, itemById, canSeeCost]);
 
   // ── Por usuário / operador ──
   const perOperator = useMemo(() => {
@@ -574,7 +740,7 @@ export default function ReportsCenter({
         </div>
 
         {/* Tipo */}
-        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
+        <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2">
           {REPORT_KINDS.map(k => (
             <button
               key={k.kind}
@@ -622,7 +788,7 @@ export default function ReportsCenter({
           </div>
 
           {showMonth && (
-            <div className="w-44">
+            <div className="w-full sm:w-48">
               <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5 flex items-center gap-1">
                 <CalendarDays size={11} /> Mês
               </label>
@@ -634,6 +800,43 @@ export default function ReportsCenter({
               />
             </div>
           )}
+
+          {/* Linha: carga não se mistura com passeio no papel */}
+          <div className="w-full md:w-auto">
+            <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5 flex items-center gap-1">
+              <Layers size={11} /> Linha
+            </label>
+            {lineScope ? (
+              <div
+                data-line-locked
+                title="A sua linha de atuação — definida em Operadores e Senhas"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-900 bg-slate-900 text-white text-[10px] font-black uppercase tracking-wider"
+              >
+                {reportLineLabel} <span className="font-semibold normal-case tracking-normal text-slate-300">(sua linha)</span>
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Linha do relatório">
+                {LINE_SCOPES.map(s => {
+                  const active = chosenLine === s.value;
+                  return (
+                    <button
+                      key={s.value || "todas"}
+                      type="button"
+                      data-line={s.value || "todas"}
+                      aria-pressed={active}
+                      title={s.hint}
+                      onClick={() => chooseLine(s.value)}
+                      className={`px-3 py-2 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                        active ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Situação da busca do mês (só na tela) */}
@@ -656,6 +859,7 @@ export default function ReportsCenter({
             ) : (
               <span>
                 Mês inteiro carregado do banco: {monthMovements.length.toLocaleString("pt-BR")} movimento(s) em {monthLabel(month)}
+                {reportLine ? ` na linha "${reportLineLabel}"` : ""}
                 {monthState?.capped ? ` — passou de ${MONTH_FETCH_LIMIT.toLocaleString("pt-BR")}, os totais cobrem só os mais recentes` : ""}.
               </span>
             )}
@@ -750,6 +954,7 @@ export default function ReportsCenter({
           <div className="mt-2 text-[10px] font-bold uppercase tracking-wide text-slate-700">
             <span className="inline-flex items-center gap-1"><Store size={10} /> {kind === "VENDAS_MENSAL" ? "ITABUNA PNEUS" : companyLine}</span>
             {showMonth && <span className="ml-3 inline-flex items-center gap-1"><CalendarDays size={10} /> Mês: {monthLabel(month)}</span>}
+            {reportLine && <span data-report-line className="ml-3 inline-flex items-center gap-1"><Layers size={10} /> Linha: {reportLineLabel}</span>}
           </div>
         </div>
 
@@ -773,8 +978,23 @@ export default function ReportsCenter({
             truncated={monthTruncated}
             reversalCheckFailed={!!monthState?.reversalCheckFailed}
           />
+        ) : kind === "COMPRAS" ? (
+          <PurchasesSection
+            data={purchases}
+            canSeeCost={canSeeCost}
+            month={month}
+            truncated={monthTruncated}
+            reversalCheckFailed={!!monthState?.reversalCheckFailed}
+          />
         ) : kind === "VENDAS_MENSAL" ? (
-          <MonthlySalesSection sales={sales} assumptions={assumptions} month={month} truncated={monthTruncated} />
+          <MonthlySalesSection
+            sales={sales}
+            assumptions={assumptions}
+            month={month}
+            truncated={monthTruncated}
+            canSeeCost={canSeeCost}
+            lineLabel={reportLineLabel}
+          />
         ) : (
           <PerOperatorSection rows={perOperator} month={month} truncated={monthTruncated} canSeeCost={canSeeCost} />
         )}
@@ -782,7 +1002,7 @@ export default function ReportsCenter({
         {/* Rodapé */}
         <div className="mt-4 pt-2 border-t border-slate-300 flex items-center justify-between text-[8px] font-semibold text-slate-400 uppercase tracking-wider">
           <span>Relatório emitido em {generatedStr} por {user.displayName || user.email}</span>
-          <span>{kindInfo.label} · {companyLine}</span>
+          <span>{kindInfo.label} · {kind === "VENDAS_MENSAL" ? "ITABUNA PNEUS" : companyLine}{reportLine ? ` · ${reportLineLabel}` : ""}</span>
         </div>
       </div>
 
@@ -989,11 +1209,7 @@ function MovementsSection({ movements, reversedKeys, canSeeCost, truncated, reve
   return (
     <>
       {truncated && <TruncatedNote />}
-      {reversalCheckFailed && (
-        <div className="mb-2 text-[8px] font-bold text-amber-700 border border-amber-300 bg-amber-50 rounded px-2 py-1">
-          ⚠ Não foi possível conferir estornos feitos depois deste mês: uma operação estornada mais tarde pode aparecer aqui como válida.
-        </div>
-      )}
+      {reversalCheckFailed && <ReversalCheckNote />}
       <table className="w-full border-collapse text-[9px]">
         <thead>
           <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
@@ -1057,15 +1273,38 @@ function MovementsSection({ movements, reversedKeys, canSeeCost, truncated, reve
   );
 }
 
+// Uma venda (operação) no relatório de Vendas.
+interface SaleRow {
+  key: string; millis: number; company: string; operatorUid: string; operator: string;
+  amount: number; units: number; payments?: any;
+  // Venda com pneus das duas linhas, vista só numa: a forma de pagamento foi
+  // dividida na proporção do valor.
+  partial: boolean;
+  // Custo dos pneus pelo cadastro atual (só para quem vê custo); completo =
+  // todo pneu da venda tem custo informado.
+  cost: number; costComplete: boolean;
+}
+
 interface SalesAgg {
-  list: { key: string; millis: number; company: string; operatorUid: string; operator: string; amount: number; units: number }[];
+  list: SaleRow[];
   totalSales: number; totalUnits: number; totalTax: number; totalFees: number; netWithInfo: number;
   salesWithPaymentInfo: number; salesWithoutPaymentInfo: number; operationsNotCovering: number;
   paymentMix: [string, number][]; taxOnAll: number; saleCount: number;
+  // Lucro: só das vendas com custo completo.
+  costTotal: number; salesWithCost: number; netWithCost: number; salesWithoutCost: number; profit: number;
+  partialCount: number;
 }
 
-function MonthlySalesSection({ sales, assumptions, month, truncated }: { sales: SalesAgg; assumptions: CalculationAssumptions; month: string; truncated?: boolean }) {
+function MonthlySalesSection({ sales, assumptions, month, truncated, canSeeCost, lineLabel }: {
+  sales: SalesAgg; assumptions: CalculationAssumptions; month: string; truncated?: boolean;
+  canSeeCost: boolean; lineLabel?: string;
+}) {
   const pct = (v: number) => `${v.toFixed(2).replace(".", ",")}%`;
+  const margin = sales.salesWithCost > 0 ? (sales.profit / sales.salesWithCost) * 100 : 0;
+  const salesOutOfProfit = sales.totalSales - sales.salesWithCost;
+  // Lucro de UMA venda: o mesmo líquido do relatório (a taxa só quando a
+  // forma de pagamento foi informada) menos o custo dos pneus.
+  const profitOf = (s: SaleRow, calc: ReturnType<typeof calcSale>) => s.amount - calc.taxAmount - (calc.feeAmount || 0) - s.cost;
   return (
     <>
       {truncated && <TruncatedNote />}
@@ -1086,6 +1325,21 @@ function MonthlySalesSection({ sales, assumptions, month, truncated }: { sales: 
           {sales.salesWithoutPaymentInfo > 0 && ` ${fmtMoney(sales.salesWithoutPaymentInfo)} em vendas SEM forma de pagamento informada — taxa não calculada (não inventamos Pix).`}
         </div>
       </div>
+
+      {/* Lucro — custo é privado: só admin e dono */}
+      {canSeeCost && (
+        <div data-profit className="rounded-xl border-2 border-sky-700 bg-sky-50 p-3 mb-3">
+          <div className="text-[9px] font-black uppercase tracking-wider text-sky-900">Lucro estimado (líquido − custo dos pneus)</div>
+          <div className="text-lg font-black font-mono text-sky-950 mt-0.5">
+            {sales.salesWithCost > 0 ? fmtMoney(sales.profit) : "—"}
+            {sales.salesWithCost > 0 && <span className="ml-2 text-[11px] text-sky-800">margem {pct(margin)}</span>}
+          </div>
+          <div className="text-[9px] font-semibold text-sky-800/80 mt-1">
+            Custo dos pneus vendidos: {fmtMoney(sales.costTotal)}, sobre {fmtMoney(sales.salesWithCost)} em vendas. O custo é o do cadastro HOJE (a venda não guarda o custo do dia em que saiu).
+            {sales.salesWithoutCost > 0 && ` ${sales.salesWithoutCost} venda(s) (${fmtMoney(salesOutOfProfit)}) com pneu sem custo no cadastro ficaram FORA do lucro — não contamos custo zero.`}
+          </div>
+        </div>
+      )}
 
       {/* Premissas usadas (impressas junto) */}
       <details className="mb-3 text-[9px]">
@@ -1137,16 +1391,18 @@ function MonthlySalesSection({ sales, assumptions, month, truncated }: { sales: 
             <th className="py-1 px-1 text-right">Imposto</th>
             <th className="py-1 px-1 text-right">Taxa</th>
             <th className="py-1 px-1 text-right">Líquido</th>
+            {canSeeCost && <th className="py-1 px-1 text-right">Custo</th>}
+            {canSeeCost && <th className="py-1 px-1 text-right">Lucro</th>}
           </tr>
         </thead>
         <tbody>
           {sales.list.length === 0 ? (
             <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhuma venda no mês {monthLabel(month)}.</td></tr>
           ) : sales.list.map((s, i) => {
-            const pays = sanitizePayments((s as any).payments);
+            const pays = sanitizePayments(s.payments);
             const calc = calcSale(s.amount, pays, assumptions);
             return (
-              <tr key={s.key} className={i % 2 ? "bg-slate-50" : ""}>
+              <tr key={s.key} data-sale={s.key} className={i % 2 ? "bg-slate-50" : ""}>
                 <td className="py-1 px-2 whitespace-nowrap">{new Date(s.millis).toLocaleDateString("pt-BR")}</td>
                 <td className="py-1 px-2">{s.company}</td>
                 <td className="py-1 px-2">{s.operator}</td>
@@ -1154,12 +1410,20 @@ function MonthlySalesSection({ sales, assumptions, month, truncated }: { sales: 
                 <td className="py-1 px-1 text-right font-mono">{fmtMoney(s.amount)}</td>
                 <td className="py-1 px-2">
                   {pays.length === 0 ? <span className="text-slate-400 italic">não informada</span> :
-                    pays.map((p) => `${PAYMENT_METHOD_LABEL[p.method] || p.method} ${fmtMoney(p.amount)}`).join(" + ")}
+                    `${s.partial ? "≈ " : ""}${pays.map((p) => `${PAYMENT_METHOD_LABEL[p.method] || p.method} ${fmtMoney(p.amount)}`).join(" + ")}`}
                   {calc.hasPaymentInfo && !calc.paymentsCoverSale && <span className="text-amber-700"> (não fecha o total)</span>}
                 </td>
                 <td className="py-1 px-1 text-right font-mono">−{fmtMoney(calc.taxAmount)}</td>
                 <td className="py-1 px-1 text-right font-mono">{calc.feeAmount === null ? "—" : `−${fmtMoney(calc.feeAmount)}`}</td>
                 <td className="py-1 px-1 text-right font-mono font-black">{calc.netAmount === null ? "—" : fmtMoney(calc.netAmount)}</td>
+                {canSeeCost && (
+                  <td className="py-1 px-1 text-right font-mono">{s.costComplete ? `−${fmtMoney(s.cost)}` : <span className="text-slate-400 italic">sem custo</span>}</td>
+                )}
+                {canSeeCost && (
+                  <td className="py-1 px-1 text-right font-mono font-black">
+                    {s.costComplete ? `${fmtMoney(profitOf(s, calc))}${calc.hasPaymentInfo ? "" : "*"}` : "—"}
+                  </td>
+                )}
               </tr>
             );
           })}
@@ -1172,6 +1436,8 @@ function MonthlySalesSection({ sales, assumptions, month, truncated }: { sales: 
             <td className="py-1.5 px-1 text-right font-mono text-[8px]">−{fmtMoney(sales.totalTax)}</td>
             <td className="py-1.5 px-1 text-right font-mono text-[8px]">−{fmtMoney(sales.totalFees)}</td>
             <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(sales.totalSales - sales.totalTax - sales.totalFees)}</td>
+            {canSeeCost && <td className="py-1.5 px-1 text-right font-mono text-[8px]">−{fmtMoney(sales.costTotal)}</td>}
+            {canSeeCost && <td className="py-1.5 px-1 text-right font-mono text-[8px]">{sales.salesWithCost > 0 ? fmtMoney(sales.profit) : "—"}</td>}
           </tr>
         </tfoot>
       </table>
@@ -1180,7 +1446,192 @@ function MonthlySalesSection({ sales, assumptions, month, truncated }: { sales: 
           {sales.operationsNotCovering} venda(s) com forma de pagamento registrada cuja soma não fecha o total da venda — taxa calculada sobre o valor registrado em cada forma.
         </p>
       )}
+      {sales.partialCount > 0 && (
+        <p className="mt-1 text-[8px] font-semibold text-slate-500">
+          ≈ {sales.partialCount} venda(s) tinham também pneus fora da linha "{lineLabel}": aqui entra só a parte desta linha, e a forma de pagamento foi dividida na proporção do valor.
+        </p>
+      )}
+      {canSeeCost && sales.list.some(s => s.costComplete && !sanitizePayments(s.payments).some(p => p.amount > 0)) && (
+        <p className="mt-1 text-[8px] font-semibold text-slate-500">
+          * Venda sem forma de pagamento informada: a taxa não foi descontada do lucro.
+        </p>
+      )}
     </>
+  );
+}
+
+// ── Compras / Entradas ──
+// Compra = entrada com motivo "Compra / Reposição" (Entradas e Saídas e
+// Estoque Unificado), cadastro de produto novo (Adicionar produto, e a entrada
+// do Estoque Unificado quando o pneu ainda não existe na loja — ambos gravam
+// NF e fornecedor) e importação de nota/arquivo. Devolução, garantia, sobra de
+// inventário, ajuste, transferência, restauração de backup e a sincronização
+// com o ERP NÃO são compra. Devolve a origem para o papel, ou "" se não for.
+function purchaseOriginOf(m: MovementLog): string {
+  if (m.type === "IMPORTACAO") return m.erpSyncId || /\bERP\b/.test(m.reason || "") ? "" : "Importação";
+  if (m.type !== "ENTRADA") return "";
+  const reason = (m.operationReason || "").trim();
+  if (reason) return reason === "Compra / Reposição" ? "Compra / Reposição" : "";
+  return /^Cadastro inicial/i.test(m.reason || "") ? "Produto novo" : "";
+}
+
+// Uma nota (NF/pedido) — ou um lançamento sem número.
+interface PurchaseNote {
+  key: string; millis: number; docNumber: string; supplier: string; company: string;
+  origins: string[]; lines: number; units: number; value: number;
+  estimated: boolean;   // parte do valor saiu do custo do cadastro (*)
+  unknown: boolean;     // algum produto sem valor nem custo
+  by: string; observation: string;
+}
+
+interface PurchaseSupplier {
+  key: string; name: string; noteKeys: Set<string>; units: number; value: number; estimated: boolean; unknown: boolean;
+}
+
+interface PurchasesAgg {
+  notes: PurchaseNote[]; suppliers: PurchaseSupplier[];
+  lines: number; units: number; value: number; estimatedValue: number; unknownValueLines: number; reversedLeftOut: number;
+}
+
+function PurchasesSection({ data, canSeeCost, month, truncated, reversalCheckFailed }: {
+  data: PurchasesAgg; canSeeCost: boolean; month: string; truncated?: boolean; reversalCheckFailed?: boolean;
+}) {
+  const named = data.suppliers.filter(s => s.name).length;
+  const unnamed = data.suppliers.some(s => !s.name);
+  const pct = (v: number) => `${v.toFixed(1).replace(".", ",")}%`;
+  const money = (v: number, estimated: boolean, unknown: boolean) =>
+    v > 0 ? `${fmtMoney(v)}${estimated ? "*" : ""}${unknown ? " +?" : ""}` : "sem valor";
+  return (
+    <>
+      {truncated && <TruncatedNote />}
+      {reversalCheckFailed && <ReversalCheckNote />}
+
+      {/* Resumo */}
+      <div className={`grid grid-cols-2 ${canSeeCost ? "md:grid-cols-4" : "md:grid-cols-3"} gap-2 mb-3`}>
+        <SummaryCard label="Notas / lançamentos" value={String(data.notes.length)} sub={`${data.lines} produto(s) lançado(s)`} />
+        <SummaryCard label="Unidades compradas" value={String(data.units)} />
+        <SummaryCard label="Fornecedores" value={String(named)} sub={unnamed ? "+ compras sem fornecedor informado" : undefined} />
+        {canSeeCost && (
+          <SummaryCard
+            label="Valor das compras"
+            value={fmtMoney(data.value)}
+            sub={data.estimatedValue > 0 ? `inclui ${fmtMoney(data.estimatedValue)} estimado*` : undefined}
+          />
+        )}
+      </div>
+
+      {/* Por fornecedor */}
+      <h3 className="text-[10px] font-black uppercase tracking-wider text-slate-700 mb-1">Por fornecedor</h3>
+      <table data-table="fornecedores" className="w-full border-collapse text-[9px] mb-4">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Fornecedor</th>
+            <th className="py-1 px-1 text-center">Notas</th>
+            <th className="py-1 px-1 text-center">Unidades</th>
+            {canSeeCost && <th className="py-1 px-1 text-right">Valor</th>}
+            {canSeeCost && <th className="py-1 px-1 text-right">% do valor</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {data.suppliers.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhuma compra no mês {monthLabel(month)}.</td></tr>
+          ) : data.suppliers.map((s, i) => (
+            <tr key={s.key} className={i % 2 ? "bg-slate-50" : ""}>
+              <td className="py-1 px-2 font-bold">{s.name || <span className="font-semibold italic text-slate-400">fornecedor não informado</span>}</td>
+              <td className="py-1 px-1 text-center">{s.noteKeys.size}</td>
+              <td className="py-1 px-1 text-center font-black">{s.units}</td>
+              {canSeeCost && <td className="py-1 px-1 text-right font-mono">{money(s.value, s.estimated, s.unknown)}</td>}
+              {canSeeCost && <td className="py-1 px-1 text-right font-mono">{data.value > 0 && s.value > 0 ? pct((s.value / data.value) * 100) : "—"}</td>}
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr className="bg-slate-100 font-black border-t-2 border-slate-900">
+            <td className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">Total · {data.suppliers.length} fornecedor(es)</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{data.notes.length}</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{data.units}</td>
+            {canSeeCost && <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(data.value)}</td>}
+            {canSeeCost && <td />}
+          </tr>
+        </tfoot>
+      </table>
+
+      {/* Por nota */}
+      <h3 className="text-[10px] font-black uppercase tracking-wider text-slate-700 mb-1">Por nota (NF / pedido)</h3>
+      <table data-table="notas" className="w-full border-collapse text-[9px]">
+        <thead>
+          <tr className="bg-slate-900 text-white uppercase tracking-wider text-left">
+            <th className="py-1 px-2">Data</th>
+            <th className="py-1 px-2">Nota / pedido</th>
+            <th className="py-1 px-2">Fornecedor</th>
+            <th className="py-1 px-2">Filial</th>
+            <th className="py-1 px-2">Origem</th>
+            <th className="py-1 px-1 text-center">Produtos</th>
+            <th className="py-1 px-1 text-center">Unidades</th>
+            {canSeeCost && <th className="py-1 px-1 text-right">Valor</th>}
+            <th className="py-1 px-2">Lançado por</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.notes.length === 0 ? (
+            <tr><td colSpan={99} className="py-4 text-center text-slate-400 font-bold">Nenhuma compra no mês {monthLabel(month)}.</td></tr>
+          ) : data.notes.map((n, i) => (
+            <tr key={n.key} data-note={n.docNumber || "sem-numero"} className={i % 2 ? "bg-slate-50" : ""}>
+              <td className="py-1 px-2 whitespace-nowrap">{new Date(n.millis).toLocaleDateString("pt-BR")}</td>
+              <td className="py-1 px-2">
+                <span className="font-mono font-bold">{n.docNumber || <span className="font-sans font-semibold italic text-slate-400">sem número</span>}</span>
+                {n.observation && <div className="max-w-[220px] truncate text-[8px] text-slate-500" title={n.observation}>{n.observation}</div>}
+              </td>
+              <td className="py-1 px-2">{n.supplier || <span className="italic text-slate-400">não informado</span>}</td>
+              <td className="py-1 px-2">{n.company}</td>
+              <td className="py-1 px-2">{n.origins.join(" + ")}</td>
+              <td className="py-1 px-1 text-center">{n.lines}</td>
+              <td className="py-1 px-1 text-center font-black">{n.units}</td>
+              {canSeeCost && <td className="py-1 px-1 text-right font-mono">{money(n.value, n.estimated, n.unknown)}</td>}
+              <td className="py-1 px-2">{n.by}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr className="bg-slate-100 font-black border-t-2 border-slate-900">
+            <td colSpan={5} className="py-1.5 px-2 text-right uppercase tracking-wider text-[9px]">Total · {data.notes.length} nota(s) / lançamento(s)</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{data.lines}</td>
+            <td className="py-1.5 px-1 text-center text-[8px]">{data.units}</td>
+            {canSeeCost && <td className="py-1.5 px-1 text-right font-mono text-[8px]">{fmtMoney(data.value)}</td>}
+            <td />
+          </tr>
+        </tfoot>
+      </table>
+
+      <div className="mt-2 space-y-0.5 text-[8px] font-semibold text-slate-500">
+        <p>
+          Entram: entrada com motivo "Compra / Reposição", cadastro de produto novo e importação de nota/arquivo. Não entram: devolução, garantia,
+          sobra de inventário, ajuste, transferência entre filiais, restauração de backup e a sincronização com o ERP.
+          {data.reversedLeftOut > 0 && ` ${data.reversedLeftOut} produto(s) de compra estornada ficaram fora.`}
+        </p>
+        {canSeeCost && data.estimatedValue > 0 && (
+          <p>* Valor estimado pelo custo ATUAL do cadastro: o cadastro de produto novo e a importação não gravam o valor pago na entrada.</p>
+        )}
+        {canSeeCost && data.unknownValueLines > 0 && (
+          <p>+? {data.unknownValueLines} produto(s) sem valor na entrada e sem custo no cadastro: fora do valor total.</p>
+        )}
+        {canSeeCost && month <= "2026-12" && (
+          <p>
+            Até 04/12/2026, o campo "Custo un." da entrada em Entradas e Saídas já vinha preenchido com o PREÇO DE VENDA: se ninguém trocou,
+            a compra ficou registrada com o preço de venda no lugar do custo.
+          </p>
+        )}
+        {!canSeeCost && <p>O valor das compras é o custo pago — só o administrador e o dono da loja veem.</p>}
+      </div>
+    </>
+  );
+}
+
+function ReversalCheckNote() {
+  return (
+    <div className="mb-2 text-[8px] font-bold text-amber-700 border border-amber-300 bg-amber-50 rounded px-2 py-1">
+      ⚠ Não foi possível conferir estornos feitos depois deste mês: uma operação estornada mais tarde pode aparecer aqui como válida.
+    </div>
   );
 }
 
