@@ -4586,7 +4586,12 @@ export default function App() {
       docNumber: clean(details?.docNumber),
       vehiclePlate: clean(details?.vehiclePlate).toUpperCase(),
       observation: clean(details?.observation),
-      unitPrices: details?.unitPrices || {}
+      unitPrices: details?.unitPrices || {},
+      // Forma de pagamento conferida na confirmação (opcional). Só as formas
+      // com valor, em centavos redondos — como a baixa de Entradas e Saídas.
+      payments: sanitizePayments(details?.payments)
+        .filter(p => p.amount > 0)
+        .map(p => ({ method: p.method, amount: Math.round(p.amount * 100) / 100 }))
     };
 
     try {
@@ -4759,6 +4764,11 @@ export default function App() {
             observation,
             unitPrice: updateData.unitPrice,
             totalAmount: updateData.unitPrice * qty,
+            // Formas de pagamento da venda inteira, repetidas em cada pneu (o
+            // relatório conta uma vez por operação) — igual à baixa pela fila.
+            // Sem elas, a venda de reserva saía sempre como "forma não
+            // informada" e o relatório de Vendas não calculava a taxa.
+            ...(typed.payments.length ? { payments: typed.payments } : {}),
             transferId,
             // Quem reservou (o vendedor) e quem confirmou a venda — os mesmos
             // campos da baixa pela fila. Sem eles o relatório Por usuário

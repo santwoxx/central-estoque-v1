@@ -533,6 +533,10 @@ export interface SaleDetails {
   vehiclePlate?: string;
   observation?: string;
   unitPrices?: Record<string, number>;
+  // Forma(s) de pagamento da venda (opcional), como em Entradas e Saídas.
+  // Vai para os movimentos da venda — é de lá que o relatório de Vendas tira a
+  // taxa de cada forma. Sem ela, a venda sai como "forma não informada".
+  payments?: PaymentSplit[];
 }
 
 export interface TransferOrder {

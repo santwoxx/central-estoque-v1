@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from "react";
+import PaymentMethodsEditor from "./PaymentMethodsEditor";
 import {
   Company,
+  PaymentSplit,
   SaleDetails,
   StockExitRequest,
   StockItem,
@@ -128,6 +130,7 @@ export default function Reservations({
     vehiclePlate: string;
     observation: string;
     unitPrices: Record<string, string>;
+    payments: PaymentSplit[];
   } | null>(null);
 
   // Preço que vale para cada pneu da venda em confirmação — o promocional, se
@@ -140,6 +143,20 @@ export default function Reservations({
     }
     return map;
   }, [saleDraft, stockById, today]);
+
+  // Total da venda em confirmação, pela mesma regra da baixa: o preço digitado
+  // e, em branco, o do cadastro (com a promoção do dia). É a conferência da
+  // forma de pagamento ("fecha o total").
+  const saleTotal: number = useMemo(() => {
+    if (!saleDraft) return 0;
+    let total = 0;
+    for (const i of saleDraft.t.items || []) {
+      const typed = Number(String(saleDraft.unitPrices[i.sourceStockItemId] || "").replace(",", "."));
+      const unit = Number.isFinite(typed) && typed > 0 ? typed : saleDefaults[i.sourceStockItemId]?.cash || 0;
+      total += unit * (Number(i.quantity) || 0);
+    }
+    return Math.round(total * 100) / 100;
+  }, [saleDraft, saleDefaults]);
 
   const totalUnitsOf = (t: TransferOrder) =>
     (t.items || []).reduce((acc, i) => acc + (Number(i.quantity) || 0), 0);
@@ -299,7 +316,8 @@ export default function Reservations({
       docNumber: "",
       vehiclePlate: "",
       observation: t.reason || "",
-      unitPrices: {}
+      unitPrices: {},
+      payments: []
     });
   };
 
@@ -311,6 +329,10 @@ export default function Reservations({
       const n = Number(String(raw).replace(",", "."));
       if (Number.isFinite(n) && n > 0) unitPrices[id] = n;
     }
+    // Só as formas com valor, em centavos redondos (como em Entradas e Saídas).
+    const payments = d.payments
+      .filter(p => Number(p.amount) > 0)
+      .map(p => ({ method: p.method, amount: Math.round(Number(p.amount) * 100) / 100 }));
     setSaleDraft(null);
     run(d.t.id, () =>
       onConfirmSale(d.t.id, {
@@ -319,7 +341,8 @@ export default function Reservations({
         docNumber: d.docNumber,
         vehiclePlate: d.vehiclePlate,
         observation: d.observation,
-        unitPrices
+        unitPrices,
+        payments
       })
     );
   };
@@ -1049,6 +1072,14 @@ export default function Reservations({
                   </div>
                 ))}
               </div>
+
+              {/* Forma de pagamento — a mesma de Entradas e Saídas. Sem ela, a
+                  venda entra no relatório de Vendas sem a taxa calculada. */}
+              <PaymentMethodsEditor
+                value={saleDraft.payments}
+                onChange={next => setSaleDraft({ ...saleDraft, payments: next })}
+                totalAmount={saleTotal}
+              />
 
               <div>
                 <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">
