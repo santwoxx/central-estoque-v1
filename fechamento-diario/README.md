@@ -19,7 +19,7 @@ Um arquivo por dia, organizado por mês
 |---|---|
 | `Fechamento <loja> <data>.xlsx` | A planilha para ler. Abre direto no Excel. |
 | `backup\fechamento-<loja>-<data>.json` | A cópia do dia que **restaura o estoque**: é o formato que a tela *Restaurar Backup* do sistema lê, agora também com `suppliers`/`customers` (contatos) e a lista do que faltou baixar. |
-| `backup-completo\<AAAA-MM>\backup-completo-<loja>-<data>.json` | O **backup completo do sistema** (a cada 7 dias, automático): mesmo formato do backup completo da web (v2.2) — estoque com custo, empresas, acessos, movimentos dos últimos 35 dias, transferências, baixas, sugestões e fornecedores/clientes. É a cópia para reconstruir o sistema, não só o dia. |
+| `backup-completo\<AAAA-MM>\backup-completo-<loja>-<data>.json` | O **backup completo do sistema** (a cada 7 dias, automático): mesmo formato do backup completo da web (v2.3) — estoque com custo, empresas, acessos, movimentos dos últimos 35 dias, transferências, baixas, sugestões, fornecedores/clientes e processos de garantia. É a cópia para reconstruir o sistema, não só o dia. |
 
 Abas da planilha:
 
@@ -43,7 +43,7 @@ o dono da loja recebe a dele. Vendedor não usa este programa.
 
 ## Como instalar (para enviar a quem vai usar)
 
-1. Baixe `Fechamento-Central-Estoque-Setup-2.2.0.exe` e abra.
+1. Baixe `Fechamento-Central-Estoque-Setup-2.3.0.exe` e abra.
 2. O Windows vai mostrar **"O Windows protegeu o computador"**. É porque o
    programa não tem assinatura digital paga — não é vírus. Clique em
    **Mais informações** → **Executar assim mesmo**.

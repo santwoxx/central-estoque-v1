@@ -559,6 +559,15 @@ function serialize(dayKey, catchUp, raw) {
       vehiclePlate: m.vehiclePlate || m.clientVehicle || '',
       unitPrice: Number(m.unitPrice ?? m.priceUnit) || 0,
       totalAmount: Number(m.totalAmount) || 0,
+      // Avaria/garantia do lançamento (utils/occurrences.ts na web): vai
+      // para a planilha e para o JSON do dia, não só para a tela.
+      damageType: m.damageType || '',
+      damageDisposition: m.damageDisposition || '',
+      damageResponsible: m.damageResponsible || '',
+      warrantyProtocol: m.warrantyProtocol || '',
+      warrantySupplier: m.warrantySupplier || '',
+      warrantyStatus: m.warrantyStatus || '',
+      warrantyOutcome: m.warrantyOutcome || '',
       userEmail: m.userEmail || '',
       requestedByName: m.requestedByName || '',
       approvedByName: m.approvedByName || '',
@@ -663,7 +672,7 @@ async function loadFullBackup() {
   const set = (data, name, rows) => { if (rows !== null) data[name] = rows; };
 
   const data = {
-    backupVersion: '2.2',
+    backupVersion: '2.3',
     exportedAt: new Date().toISOString(),
     day: localDayKey(),
     scopeLabel: isGlobal() ? 'Todas as empresas' : session.companyName || 'Loja'
@@ -763,6 +772,13 @@ async function loadFullBackup() {
   if (parties.faltou.length) {
     detalhes.push(`contatos não lidos (${parties.faltou.join(', ')}): ${parties.error}`);
   }
+
+  // Processos de garantia abertos (o status que anda entre o lançamento e
+  // o retorno) — sem eles o backup perderia o acompanhamento dos casos.
+  set(data, 'warranty_cases', await section('warranty_cases', async () => {
+    const ref = collection(db, 'warranty_cases');
+    return plainDocs(await getDocs(isGlobal() ? ref : query(ref, where('companyId', '==', session.companyId))));
+  }));
   data.conteudo = {
     movimentos: `últimos ${FULL_BACKUP_MOVEMENTS_DAYS} dias`,
     fotos: false,

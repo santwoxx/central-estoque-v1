@@ -303,6 +303,15 @@ export function mapMovementDoc(id: string, data: any): MovementLog {
     // adivinhada pela medida em vez de vir da ficha do produto.
     stockItemId: data.stockItemId || "",
     payments: Array.isArray(data.payments) ? data.payments : undefined,
+    // Avaria/garantia do lançamento (utils/occurrences.ts). Sem isto, o
+    // Histórico por Medida e os Relatórios liam o movimento sem o campo.
+    damageType: data.damageType || "",
+    damageDisposition: data.damageDisposition || "",
+    damageResponsible: data.damageResponsible || "",
+    warrantyProtocol: data.warrantyProtocol || "",
+    warrantySupplier: data.warrantySupplier || "",
+    warrantyStatus: data.warrantyStatus || "",
+    warrantyOutcome: data.warrantyOutcome || "",
     requestedByUid: data.requestedByUid || "",
     requestedByName: data.requestedByName || "",
     approvedByUid: data.approvedByUid || "",

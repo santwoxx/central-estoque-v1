@@ -1,11 +1,12 @@
 import React, { useState, useRef, useMemo, useDeferredValue } from "react";
-import { StockItem, Company, UserRole, StockFlowPayload, StockFlowResult, StockExitOrigin, RestoreResult, ErpStockFile, ErpSyncResult, ErpSyncAction } from "../types";
+import { StockItem, Company, UserRole, StockFlowPayload, StockFlowResult, StockExitOrigin, RestoreResult, ErpStockFile, ErpSyncResult, ErpSyncAction, MovementLog } from "../types";
 import { activePromo, availableQuantity, DEFAULT_MIN_STOCK, formatBRL, isLowStock, matchesTireSize, parsePriceInput, reservedQuantityOf, saleCashPrice } from "../utils";
 import { useToday } from "../hooks/useToday";
 import { isErpSyncWrite } from "../utils/erpSync";
 import type { ErpFiles } from "../erpFiles";
 import StoreChip from "./StoreChip";
 import PartiesManager from "./PartiesManager";
+import OccurrencesManager from "./OccurrencesManager";
 import { useParties } from "../hooks/useParties";
 import ProductPhotosModal, { ProductPhotoThumb } from "./ProductPhotos";
 import { canEditProductPhotos } from "../utils/productPhotos";
@@ -54,6 +55,10 @@ import {
 
 interface StockTableProps {
   items: StockItem[];
+  // Movimentos já carregados na tela (mesma janela de Entradas e Saídas):
+  // a tela Avarias e Garantias lê o lançamento deles daqui, sem nova busca.
+  movements?: MovementLog[];
+  movementsTruncated?: boolean;
   isAdmin: boolean;
   user: { uid: string; email: string; displayName: string; role: UserRole; companyId?: string; companyName?: string };
   companies: Company[];
@@ -433,7 +438,9 @@ function ErpSyncDoneModal({ result, onClose }: { result: ErpSyncResult; onClose:
 }
 
 export default function StockTable({
-  items, 
+  items,
+  movements = [],
+  movementsTruncated = false,
   isAdmin, 
   user, 
   companies, 
@@ -529,7 +536,7 @@ export default function StockTable({
   // Produtos ou Fornecedores/Clientes: Cadastros e Ajustes abriga os dois.
   // Produtos é a tela de sempre; a outra é o cadastro salvo de quem fornece
   // e de quem compra (components/PartiesManager.tsx), sem sair desta aba.
-  const [cadastroSection, setCadastroSection] = useState<"produtos" | "partes">("produtos");
+  const [cadastroSection, setCadastroSection] = useState<"produtos" | "partes" | "ocorrencias">("produtos");
   const parties = useParties(user);
   // Fornecedores já escritos no campo de compra dos pneus — oferecidos no
   // cadastro para o nome digitado uma vez não se perder nem mudar de grafia.
@@ -1798,6 +1805,20 @@ export default function StockTable({
           {parties.suppliers.filter(p => p.active !== false).length + parties.customers.filter(p => p.active !== false).length}
         </span>
       </button>
+      <button
+        type="button"
+        onClick={() => setCadastroSection("ocorrencias")}
+        className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-black uppercase tracking-wider cursor-pointer transition-all ${
+          cadastroSection === "ocorrencias"
+            ? "bg-slate-900 border-slate-900 text-white shadow-md"
+            : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+        }`}
+      >
+        Avarias e Garantias
+        <span className={`font-mono ${cadastroSection === "ocorrencias" ? "text-gold-400" : "text-slate-400"}`}>
+          {movements.filter(m => m.damageType || m.operationReason === "Perda / Avaria" || m.warrantyProtocol || m.operationReason === "Garantia / Troca" || m.operationReason === "Retorno de garantia").length}
+        </span>
+      </button>
       <span className="text-[10px] font-bold text-slate-400">
         Cadastros salvos no banco — continuam aqui ao fechar o sistema.
       </span>
@@ -1829,6 +1850,20 @@ export default function StockTable({
       </datalist>
     </>
   );
+
+  if (cadastroSection === "ocorrencias") {
+    return (
+      <div className="space-y-5 animate-fadeIn">
+        {sectionToggle}
+        <OccurrencesManager
+          movements={movements}
+          movementsTruncated={movementsTruncated}
+          companies={companies}
+          user={user}
+        />
+      </div>
+    );
+  }
 
   if (cadastroSection === "partes") {
     return (

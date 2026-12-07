@@ -415,6 +415,32 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
         });
       }
 
+      // Processos de garantia: mesma restauracao aditiva dos contatos —
+      // grava/atualiza os que vierem no arquivo, nunca apaga os que ja
+      // estao no banco (um backup antigo nao pode sumir com o caso aberto).
+      if (Array.isArray(backupData.warranty_cases)) {
+        backupData.warranty_cases.forEach((w: any) => {
+          if (!w || !w.id) return;
+          const { id, ...rest } = w;
+          allWrites.push({
+            ref: doc(db, "warranty_cases", id),
+            data: {
+              protocol: "",
+              protocolKey: "",
+              status: "ABERTO",
+              supplierName: "",
+              customerName: "",
+              tireLabel: "",
+              notes: "",
+              ...rest,
+              companyId: rest.companyId || "",
+              companyName: rest.companyName || "",
+              updatedAt: serverTimestamp()
+            }
+          });
+        });
+      }
+
       // Add Movements
       if (backupData.movements) {
         backupData.movements.forEach((m: any) => {

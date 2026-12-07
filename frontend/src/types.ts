@@ -232,6 +232,16 @@ export interface MovementLog {
   // Formas de pagamento da venda (saída "Venda"), operação inteira. Ausente =
   // venda sem forma de pagamento informada (antes deste campo existir).
   payments?: PaymentSplit[];
+  // ── Avaria / garantia (operação inteira, como payments) ──
+  // Só preenchidos no lançamento de avaria/garantia (utils/occurrences.ts).
+  // Ausentes nas operações comuns e em tudo que foi gravado antes do campo.
+  damageType?: string;          // "Corte / rasgo", "Bolha na lateral"...
+  damageDisposition?: string;   // destino do pneu avariado ("Descartado", "Recupagem"...)
+  damageResponsible?: string;   // quem/pelo que foi danificado (texto livre)
+  warrantyProtocol?: string;    // nº do processo/protocolo no fornecedor
+  warrantySupplier?: string;    // fornecedor da garantia (separado do cliente)
+  warrantyStatus?: string;      // status NO LANÇAMENTO (o que anda é warranty_cases)
+  warrantyOutcome?: string;     // retorno de garantia: como voltou ao estoque
   // Quem pediu e quem aprovou uma baixa (fila de aprovação); gravado junto.
   requestedByUid?: string;
   requestedByName?: string;
@@ -319,6 +329,15 @@ export interface StockFlowPayload {
   observation?: string;
   // Formas de pagamento da venda (só saída "Venda"). Ver PaymentSplit.
   payments?: PaymentSplit[];
+  // Avaria/garantia — os mesmos campos do MovementLog, operação inteira.
+  // Só um dos grupos vem preenchido, conforme o motivo (utils/occurrences.ts).
+  damageType?: string;
+  damageDisposition?: string;
+  damageResponsible?: string;
+  warrantyProtocol?: string;
+  warrantySupplier?: string;
+  warrantyStatus?: string;
+  warrantyOutcome?: string;
 }
 
 export interface StockFlowResultItem {
@@ -354,6 +373,15 @@ export interface StockFlowResult {
   companyName: string;
   userName: string;
   date: string;
+  // Avaria/garantia do lançamento, para o comprovante impresso contar a
+  // mesma história do histórico. "" fora de avaria/garantia.
+  damageType?: string;
+  damageDisposition?: string;
+  damageResponsible?: string;
+  warrantyProtocol?: string;
+  warrantySupplier?: string;
+  warrantyStatus?: string;
+  warrantyOutcome?: string;
 }
 
 // Resultado da regularização do histórico: recria em `movements` as linhas de
@@ -838,6 +866,15 @@ export interface StockExitRequest {
   observation: string;
   // Formas de pagamento da venda (operação inteira). Ver PaymentSplit.
   payments?: PaymentSplit[];
+  // Avaria/garantia declarados na abertura do pedido: acompanham o pedido
+  // até a aprovação e só então vão para o movimento (utils/occurrences.ts).
+  damageType?: string;
+  damageDisposition?: string;
+  damageResponsible?: string;
+  warrantyProtocol?: string;
+  warrantySupplier?: string;
+  warrantyStatus?: string;
+  warrantyOutcome?: string;
 
   status: StockExitStatus;
 
@@ -874,6 +911,14 @@ export interface StockExitPayload {
   observation?: string;
   // Formas de pagamento da venda (saída "Venda"). Ver PaymentSplit.
   payments?: PaymentSplit[];
+  // Avaria/garantia declarados na abertura (ver StockExitRequest).
+  damageType?: string;
+  damageDisposition?: string;
+  damageResponsible?: string;
+  warrantyProtocol?: string;
+  warrantySupplier?: string;
+  warrantyStatus?: string;
+  warrantyOutcome?: string;
 }
 
 // Retorno da abertura do pedido — alimenta a tela de "pedido enviado".
@@ -886,6 +931,36 @@ export interface StockExitResult {
   reason: string;
   requestedByName: string;
   date: string;
+}
+
+// ─────────────────────────────────────────────────────────────────
+// Processo de garantia (acompanhamento)
+// ─────────────────────────────────────────────────────────────────
+// Um documento por (loja, protocolo) em `warranty_cases/{companyId__protocolKey}`
+// (utils/occurrences.ts). O movimento guarda a fotografia do lançamento —
+// imutável, como toda auditoria; quem anda depois (enviado, aprovado,
+// negado, creditado) é este documento. A saída de garantia abre o caso na
+// aprovação da baixa; o retorno de garantia atualiza o mesmo caso em vez
+// de abrir outro para o mesmo protocolo.
+// ─────────────────────────────────────────────────────────────────
+export type WarrantyCaseStatus = "ABERTO" | "ENVIADO" | "APROVADO" | "NEGADO" | "CREDITADO" | "ENCERRADO";
+
+export interface WarrantyCase {
+  id: string;
+  protocol: string;
+  protocolKey: string;
+  status: WarrantyCaseStatus;
+  supplierName?: string;
+  customerName?: string;
+  tireLabel?: string;
+  notes?: string;
+  companyId: string;
+  companyName: string;
+  openedAt?: any;
+  createdAt?: any;
+  updatedAt?: any;
+  updatedByUid?: string;
+  updatedByName?: string;
 }
 
 // Quem pode decidir sobre um pedido: o DONO da loja a que o pedido pertence, ou

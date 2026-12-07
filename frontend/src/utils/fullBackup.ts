@@ -8,8 +8,8 @@ import { db } from "../firebase";
 // 2.0 — `companies`, `custom_credentials`, `stock` e `movements`, que são o que
 // a tela Restaurar do administrador lê — e acrescenta o que antes ficava de
 // fora: usuários, transferências, baixas (stock_exits), sugestões, pedidos de
-// assinatura, fornecedores e clientes cadastrados (`suppliers`/`customers`)
-// e, se pedido, as fotos dos produtos.
+// assinatura, fornecedores e clientes cadastrados (`suppliers`/`customers`),
+// processos de garantia (`warranty_cases`) e, se pedido, as fotos dos produtos.
 //
 // Duas formas de gerar:
 //   • Botão "Baixar backup completo" (administrador): o histórico inteiro.
@@ -19,7 +19,7 @@ import { db } from "../firebase";
 //     estado atual (estoque, preços, pedidos abertos) vai sempre completo.
 // ─────────────────────────────────────────────────────────────────
 
-export const FULL_BACKUP_VERSION = "2.2";
+export const FULL_BACKUP_VERSION = "2.3";
 export const WEEKLY_BACKUP_DAYS = 7;
 export const WEEKLY_MOVEMENTS_DAYS = 35;
 
@@ -28,7 +28,7 @@ const LAST_FULL_BACKUP_KEY = "cs.lastFullBackupAt";
 // Coleções que entram além de estoque, movimentos, empresas e acessos. Se uma
 // delas não puder ser lida (regra do Firebase), o backup sai sem ela e avisa —
 // melhor um arquivo com quase tudo do que nenhum.
-const EXTRA_COLLECTIONS = ["users", "transfers", "stock_exits", "suggestions", "signature_requests", "suppliers", "customers"] as const;
+const EXTRA_COLLECTIONS = ["users", "transfers", "stock_exits", "suggestions", "signature_requests", "suppliers", "customers", "warranty_cases"] as const;
 
 export const BACKUP_LABELS: Record<string, string> = {
   companies: "empresas",
@@ -42,6 +42,7 @@ export const BACKUP_LABELS: Record<string, string> = {
   signature_requests: "assinaturas",
   suppliers: "fornecedores",
   customers: "clientes",
+  warranty_cases: "processos de garantia",
   stock_photos: "fotos",
   stock_costs: "custos guardados"
 };

@@ -90,3 +90,11 @@ Como o cadastro não se perde:
 - A **restauração é aditiva** para contatos: os que vierem no arquivo são gravados/atualizados por cima, e os que já estão no banco nunca são apagados por um backup antigo — restaurar um arquivo sem `suppliers`/`customers` não mexe neles.
 
 **As regras do Firestore precisam estar publicadas** com os blocos `match /suppliers/{partyId}` e `match /customers/{partyId}` de `firestore.rules` (mesmo aviso das fotos e dos custos). Sem elas, o banco recusa ler e gravar e a tela mostra o aviso — nada é salvo pela metade.
+
+## Avarias e garantias
+
+O lançamento continua sendo a operação de **Entradas e Saídas**, agora com campos conforme o motivo: **Perda / Avaria** pede o tipo da avaria (corte, bolha, furo, impacto…), o destino do pneu (descartado, recapagem, segunda linha…) e o responsável/onde aconteceu; **Garantia / Troca** pede o nº do processo/protocolo, o fornecedor da garantia e o status inicial; **Retorno de garantia** pede o protocolo e como a garantia voltou (crédito, pneu trocado, reembolso…). Os campos vão no movimento (e atravessam a fila de aprovação de baixa), aparecem no histórico e no relatório do executável.
+
+Em **Cadastros e Ajustes → Avarias e Garantias** fica o acompanhamento: avarias lançadas (com filtro de período), processos de garantia com status que anda (aberto → enviado → aprovado/negado → creditado/encerrado) e exportação CSV. O processo mora em `warranty_cases/{loja__protocolo}` — a saída em garantia abre o caso e o retorno atualiza o mesmo documento; o movimento guarda a fotografia do lançamento. Entram no backup completo da web e no do executável, com restauração aditiva como os contatos.
+
+**As regras precisam estar publicadas** também com o bloco `match /warranty_cases/{caseId}` de `firestore.rules`.

@@ -90,6 +90,35 @@ import {
 } from "./utils/erpSync";
 import { useAppNotifications } from "./hooks/useAppNotifications";
 import { deleteProductPhotosDoc } from "./utils/productPhotos";
+import { warrantyCaseId, warrantyProtocolKey, warrantyStatusOf } from "./utils/occurrences";
+
+// Campos de avaria/garantia aparados e só os preenchidos: um movimento
+// comum não ganha sete campos vazios, e um de garantia carrega o grupo
+// inteiro do payload da tela até o documento (utils/occurrences.ts).
+function occurrenceFieldsOf(src: {
+  damageType?: string; damageDisposition?: string; damageResponsible?: string;
+  warrantyProtocol?: string; warrantySupplier?: string; warrantyStatus?: string; warrantyOutcome?: string;
+} | null | undefined): {
+  damageType?: string; damageDisposition?: string; damageResponsible?: string;
+  warrantyProtocol?: string; warrantySupplier?: string; warrantyStatus?: string; warrantyOutcome?: string;
+} {
+  const out: {
+    damageType?: string; damageDisposition?: string; damageResponsible?: string;
+    warrantyProtocol?: string; warrantySupplier?: string; warrantyStatus?: string; warrantyOutcome?: string;
+  } = {};
+  const put = (key: keyof typeof out, value?: string) => {
+    const trimmed = (value || "").trim();
+    if (trimmed) out[key] = trimmed;
+  };
+  put("damageType", src?.damageType);
+  put("damageDisposition", src?.damageDisposition);
+  put("damageResponsible", src?.damageResponsible);
+  put("warrantyProtocol", src?.warrantyProtocol);
+  put("warrantySupplier", src?.warrantySupplier);
+  put("warrantyStatus", src?.warrantyStatus);
+  put("warrantyOutcome", src?.warrantyOutcome);
+  return out;
+}
 
 // Components
 // AuthScreen is needed immediately on first paint (logged-out users see nothing else),
@@ -2580,7 +2609,10 @@ export default function App() {
         partyDoc: payload.partyDoc,
         vehiclePlate: payload.vehiclePlate,
         observation: payload.observation,
-        payments: payload.payments
+        payments: payload.payments,
+        // Avaria/garantia declarados na abertura: viajam no pedido e só
+        // viram movimento quando o dono aprova (handleApproveStockExit).
+        ...occurrenceFieldsOf(payload)
       });
       // O retorno mantem o formato de StockFlowResult porque a tela de sucesso e
       // o comprovante ja o consomem — mas `pendingApproval` avisa que NADA saiu
@@ -2612,7 +2644,8 @@ export default function App() {
         observation: (payload.observation || "").trim(),
         companyName: req.companyName,
         userName: user.displayName,
-        date: req.date
+        date: req.date,
+        ...occurrenceFieldsOf(payload)
       };
     }
 
@@ -2624,12 +2657,15 @@ export default function App() {
     const partyDoc = (payload.partyDoc || "").trim();
     const vehiclePlate = (payload.vehiclePlate || "").trim().toUpperCase();
     const observation = (payload.observation || "").trim();
+    const occurrence = occurrenceFieldsOf(payload);
 
     // Texto legível que aparece na coluna "Motivação" da Auditoria & Histórico.
     const detailParts = [reason];
     if (docNumber) detailParts.push(`${isEntry ? "NF" : "OS"} ${docNumber}`);
     if (partyName) detailParts.push(`${isEntry ? "Fornecedor" : "Cliente"}: ${partyName}`);
     if (vehiclePlate) detailParts.push(`Placa ${vehiclePlate}`);
+    if (occurrence.damageType) detailParts.push(`Avaria: ${occurrence.damageType}`);
+    if (occurrence.warrantyProtocol) detailParts.push(`Garantia ${occurrence.warrantyProtocol}`);
     const readableReason = `${isEntry ? "Entrada" : "Saída"} de pneus — ${detailParts.join(" • ")} (${operationId})`;
 
     const resultItems: StockFlowResultItem[] = [];
@@ -2675,7 +2711,38 @@ export default function App() {
         pending.push({ ref: stockRef, data, before, after, input });
       }
 
+      // Processo de garantia: a leitura do caso vem ANTES de qualquer
+      // escrita (exigência do Firestore) — a loja é a do primeiro item lido,
+      // e o retorno de garantia atualiza o MESMO documento da saída.
+      let warrantyCaseRef: any = null;
+      let warrantyCaseSnap: any = null;
+      if (occurrence.warrantyProtocol && pending.length) {
+        const caseCompanyId = pending[0].data.companyId || user.companyId || "";
+        warrantyCaseRef = doc(db, "warranty_cases", warrantyCaseId(caseCompanyId, occurrence.warrantyProtocol));
+        warrantyCaseSnap = await transaction.get(warrantyCaseRef);
+      }
+
       // --- DEPOIS TODAS AS ESCRITAS ---
+      if (warrantyCaseRef && pending.length) {
+        const existing = warrantyCaseSnap?.exists() ? warrantyCaseSnap.data() : null;
+        const first = pending[0].data;
+        transaction.set(warrantyCaseRef, {
+          protocol: occurrence.warrantyProtocol,
+          protocolKey: warrantyProtocolKey(occurrence.warrantyProtocol || ""),
+          status: warrantyStatusOf(occurrence.warrantyStatus, existing?.status),
+          supplierName: occurrence.warrantySupplier || existing?.supplierName || "",
+          customerName: partyName || existing?.customerName || "",
+          tireLabel: existing?.tireLabel || `${first.brand || ""} ${first.model || ""} ${first.size || ""} (${first.sku || ""})`.trim(),
+          companyId: first.companyId || user.companyId || "",
+          companyName: first.companyName || user.companyName || "",
+          openedAt: existing?.openedAt || serverTimestamp(),
+          createdAt: existing?.createdAt || serverTimestamp(),
+          updatedByUid: user.uid,
+          updatedByName: user.displayName,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      }
+
       for (const entry of pending) {
         const { ref, data, before, after, input } = entry;
         const unitPrice = Number(input.unitPrice) || 0;
@@ -2713,7 +2780,8 @@ export default function App() {
           vehiclePlate,
           observation,
           unitPrice,
-          totalAmount
+          totalAmount,
+          ...occurrence
         });
 
         resultItems.push({
@@ -2745,7 +2813,8 @@ export default function App() {
       observation,
       companyName: companyNameForReceipt,
       userName: user.displayName,
-      date: formatDate(new Date())
+      date: formatDate(new Date()),
+      ...occurrence
     };
   };
 
@@ -2955,6 +3024,8 @@ export default function App() {
         partyDoc: (payload.partyDoc || "").trim(),
         vehiclePlate: (payload.vehiclePlate || "").trim().toUpperCase(),
         observation: (payload.observation || "").trim(),
+        // Avaria/garantia declarados na abertura do pedido.
+        ...occurrenceFieldsOf(payload),
         // Formas de pagamento da venda (operação inteira); só valem para
         // saída "Venda". Sanitizadas; vazio = forma não informada.
         ...(payload.reason?.trim() === "Venda" && sanitizePayments(payload.payments).length
@@ -3052,7 +3123,39 @@ export default function App() {
         });
       }
 
+      // Processo de garantia (se o pedido é de garantia): leitura do caso
+      // antes das escritas, como na entrada — a aprovação é o momento em
+      // que o processo nasce no acompanhamento.
+      const exitOccurrence = occurrenceFieldsOf(exitData);
+      let warrantyCaseRef: any = null;
+      let warrantyCaseSnap: any = null;
+      if (exitOccurrence.warrantyProtocol) {
+        const caseCompanyId = exitData.companyId || "";
+        warrantyCaseRef = doc(db, "warranty_cases", warrantyCaseId(caseCompanyId, exitOccurrence.warrantyProtocol));
+        warrantyCaseSnap = await transaction.get(warrantyCaseRef);
+      }
+
       // --- ESCRITAS ---
+      if (warrantyCaseRef) {
+        const existing = warrantyCaseSnap?.exists() ? warrantyCaseSnap.data() : null;
+        const firstItem = items[0];
+        transaction.set(warrantyCaseRef, {
+          protocol: exitOccurrence.warrantyProtocol,
+          protocolKey: warrantyProtocolKey(exitOccurrence.warrantyProtocol || ""),
+          status: warrantyStatusOf(exitOccurrence.warrantyStatus, existing?.status),
+          supplierName: exitOccurrence.warrantySupplier || existing?.supplierName || "",
+          customerName: exitData.partyName || existing?.customerName || "",
+          tireLabel: existing?.tireLabel || (firstItem ? `${firstItem.brand || ""} ${firstItem.model || ""} ${firstItem.size || ""} (${firstItem.sku || ""})`.trim() : ""),
+          companyId: exitData.companyId || "",
+          companyName: exitData.companyName || "",
+          openedAt: existing?.openedAt || serverTimestamp(),
+          createdAt: existing?.createdAt || serverTimestamp(),
+          updatedByUid: user.uid,
+          updatedByName: user.displayName,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      }
+
       for (const entry of pending) {
         const { ref, data, item, after, afterReserved } = entry;
 
@@ -3067,6 +3170,8 @@ export default function App() {
           (exitData.docNumber ? ` • OS ${exitData.docNumber}` : "") +
           (exitData.partyName ? ` • Cliente: ${exitData.partyName}` : "") +
           (exitData.vehiclePlate ? ` • Placa ${exitData.vehiclePlate}` : "") +
+          (exitOccurrence.damageType ? ` • Avaria: ${exitOccurrence.damageType}` : "") +
+          (exitOccurrence.warrantyProtocol ? ` • Garantia ${exitOccurrence.warrantyProtocol}` : "") +
           ` • pedido por ${exitData.requestedByName}, aprovado por ${user.displayName} (${operationId})`;
 
         const movementRef = doc(collection(db, "movements"));
@@ -3092,6 +3197,7 @@ export default function App() {
           partyDoc: exitData.partyDoc || "",
           vehiclePlate: exitData.vehiclePlate || "",
           observation: exitData.observation || "",
+          ...exitOccurrence,
           unitPrice: Number(item.unitPrice) || 0,
           totalAmount: (Number(item.unitPrice) || 0) * item.quantity,
           // Formas de pagamento da venda (operação inteira, não por pneu):
@@ -3147,7 +3253,8 @@ export default function App() {
       observation: head?.observation || "",
       companyName: head?.companyName || user.companyName || "",
       userName: user.displayName,
-      date: formatDate(new Date())
+      date: formatDate(new Date()),
+      ...occurrenceFieldsOf(head)
     };
   };
 
@@ -5680,6 +5787,8 @@ export default function App() {
               )}
               <StockTable
                 items={ownScopedStock}
+                movements={visibleMovements}
+                movementsTruncated={movementsTruncated}
                 isAdmin={user.role === "admin"}
                 user={user}
                 companies={companies}

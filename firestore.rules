@@ -442,6 +442,46 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // ─────────────────────────────────────────────────────────────
+    // Processos de garantia (acompanhamento)
+    //
+    // `warranty_cases/{companyId__protocolKey}`: UM documento por processo,
+    // criado/atualizado na mesma transação do lançamento (saída aprovada ou
+    // retorno). O status anda depois — por isso esta coleção é mutável
+    // enquanto `movements` é auditoria. Leitura/escrita: administrador em
+    // qualquer loja; dono só na própria (a consulta do app carrega o
+    // `where companyId ==` que a regra exige). Excluir é faxina do admin.
+    // ─────────────────────────────────────────────────────────────
+    function canManageWarrantyCase(data) {
+      return isAdmin() || (
+        isAlimentador() &&
+        myCompanyId() != '' &&
+        data.get('companyId', '') == myCompanyId()
+      );
+    }
+
+    match /warranty_cases/{caseId} {
+      allow read: if canManageWarrantyCase(resource.data);
+
+      allow create: if canManageWarrantyCase(request.resource.data) &&
+        request.resource.data.protocolKey is string &&
+        request.resource.data.protocolKey.size() > 0 &&
+        request.resource.data.status in ['ABERTO', 'ENVIADO', 'APROVADO', 'NEGADO', 'CREDITADO', 'ENCERRADO'] &&
+        request.resource.data.companyId is string &&
+        request.resource.data.companyId != '';
+
+      allow update: if canManageWarrantyCase(resource.data) &&
+        canManageWarrantyCase(request.resource.data) &&
+        request.resource.data.companyId == resource.data.companyId &&
+        request.resource.data.protocolKey == resource.data.protocolKey &&
+        request.resource.data.status in ['ABERTO', 'ENVIADO', 'APROVADO', 'NEGADO', 'CREDITADO', 'ENCERRADO'] &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'notes', 'supplierName', 'customerName', 'tireLabel',
+                    'openedAt', 'createdAt', 'updatedByUid', 'updatedByName', 'updatedAt']);
+
+      allow delete: if isAdmin();
+    }
+
     // Movements Collection rules (Audit Logs)
     match /movements/{movementId} {
       // Admins and Vendedores can read all movements.

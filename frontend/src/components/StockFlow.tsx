@@ -20,6 +20,19 @@ import StoreChip from "./StoreChip";
 import DateRangeFilter from "./DateRangeFilter";
 import { inDateRange, rangeMillis, type DateRangeValue } from "../utils/dateRange";
 import {
+  DAMAGE_DISPOSITIONS,
+  DAMAGE_REASON,
+  DAMAGE_TYPES,
+  WARRANTY_OUTCOMES,
+  WARRANTY_OUT_REASON,
+  WARRANTY_RETURN_REASON,
+  WARRANTY_STATUSES,
+  WARRANTY_STATUS_LABELS,
+  isDamageReason,
+  isWarrantyOutReason,
+  isWarrantyReturnReason
+} from "../utils/occurrences";
+import {
   PackagePlus,
   PackageMinus,
   Search,
@@ -126,6 +139,14 @@ interface FlowOperation {
   vehiclePlate: string;
   observation: string;
   reversalOf: string;
+  // Avaria/garantia declarados no lançamento (utils/occurrences.ts).
+  damageType: string;
+  damageDisposition: string;
+  damageResponsible: string;
+  warrantyProtocol: string;
+  warrantySupplier: string;
+  warrantyStatus: string;
+  warrantyOutcome: string;
   isModuleOperation: boolean;
   // Operacao originada no modulo de Transferencias (nao tem operationId e nao
   // pode ser estornada por aqui — o estorno vive na tela de Transferencias).
@@ -161,6 +182,16 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
   // Formas de pagamento da venda (saída "Venda") — alimenta as Premissas de
   // cálculo do relatório mensal. Vazio = forma não informada.
   const [payments, setPayments] = useState<PaymentSplit[]>([]);
+  // Avaria/garantia do lançamento (utils/occurrences.ts): só aparecem no
+  // formulário quando o motivo é Perda/Avaria, Garantia/Troca ou Retorno de
+  // garantia — numa venda comum estes campos nem existem na tela.
+  const [damageType, setDamageType] = useState("");
+  const [damageDisposition, setDamageDisposition] = useState<string>(DAMAGE_DISPOSITIONS[0]);
+  const [damageResponsible, setDamageResponsible] = useState("");
+  const [warrantyProtocol, setWarrantyProtocol] = useState("");
+  const [warrantySupplier, setWarrantySupplier] = useState("");
+  const [warrantyStatus, setWarrantyStatus] = useState<string>("ABERTO");
+  const [warrantyOutcome, setWarrantyOutcome] = useState<string>(WARRANTY_OUTCOMES[0]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [flashId, setFlashId] = useState("");
@@ -322,6 +353,13 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
     setVehiclePlate("");
     setObservation("");
     setPayments([]);
+    setDamageType("");
+    setDamageDisposition(DAMAGE_DISPOSITIONS[0]);
+    setDamageResponsible("");
+    setWarrantyProtocol("");
+    setWarrantySupplier("");
+    setWarrantyStatus("ABERTO");
+    setWarrantyOutcome(WARRANTY_OUTCOMES[0]);
     setError("");
     setReceipt(null);
   };
@@ -475,6 +513,22 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
       setError("Informe o motivo da operação.");
       return;
     }
+    // Avaria sem tipo é só "perda": meses depois ninguém sabe se foi bolha
+    // (defeito/preparo) ou corte (manuseio) — e é essa diferença que diz
+    // onde mexer. Garantia sem protocolo não abre processo nenhum.
+    if (mode === "SAIDA" && isDamageReason(effectiveReason) && !damageType) {
+      setError("Informe o tipo da avaria (corte, bolha, furo...) antes de confirmar.");
+      return;
+    }
+    if (
+      (mode === "SAIDA" && isWarrantyOutReason(effectiveReason)) ||
+      (mode === "ENTRADA" && isWarrantyReturnReason(effectiveReason))
+    ) {
+      if (!warrantyProtocol.trim()) {
+        setError("Informe o número do processo/protocolo de garantia — é ele que liga esta operação à anterior e ao acompanhamento.");
+        return;
+      }
+    }
     // VENDA por R$ 0,00 não existe: acontecia com pneu cadastrado sem preço
     // (havia 28 com saldo assim em 25/11/2026), e a venda entrava no histórico
     // e nos relatórios de faturamento valendo zero. Garantia, perda e uso
@@ -509,7 +563,24 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
         // Só venda grava forma de pagamento; só as formas com valor > 0.
         payments: mode === "SAIDA" && effectiveReason === "Venda"
           ? payments.filter(p => p.amount > 0).map(p => ({ method: p.method, amount: Math.round(p.amount * 100) / 100 }))
-          : undefined
+          : undefined,
+        // Avaria/garantia conforme o motivo (validado acima).
+        ...(mode === "SAIDA" && isDamageReason(effectiveReason)
+          ? {
+              damageType,
+              damageDisposition,
+              damageResponsible: damageResponsible.trim() || undefined
+            }
+          : {}),
+        ...((mode === "SAIDA" && isWarrantyOutReason(effectiveReason)) ||
+            (mode === "ENTRADA" && isWarrantyReturnReason(effectiveReason))
+          ? {
+              warrantyProtocol: warrantyProtocol.trim(),
+              warrantySupplier: warrantySupplier.trim() || undefined,
+              warrantyStatus: mode === "SAIDA" ? warrantyStatus : undefined,
+              warrantyOutcome: mode === "ENTRADA" ? warrantyOutcome : undefined
+            }
+          : {})
       });
       setReceipt(result);
       setCart([]);
@@ -565,6 +636,13 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
           vehiclePlate: log.vehiclePlate || "",
           observation: log.observation || "",
           reversalOf: log.reversalOf || "",
+          damageType: log.damageType || "",
+          damageDisposition: log.damageDisposition || "",
+          damageResponsible: log.damageResponsible || "",
+          warrantyProtocol: log.warrantyProtocol || "",
+          warrantySupplier: log.warrantySupplier || "",
+          warrantyStatus: log.warrantyStatus || "",
+          warrantyOutcome: log.warrantyOutcome || "",
           isModuleOperation: !!opId,
           isTransfer,
           transferId,
@@ -1388,6 +1466,16 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
                             Estornada
                           </span>
                         )}
+                        {op.damageType && (
+                          <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200">
+                            Avaria · {op.damageType}
+                          </span>
+                        )}
+                        {op.warrantyProtocol && (
+                          <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                            Garantia {op.warrantyProtocol}
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-3 mt-1 text-[10px] font-bold text-slate-400 flex-wrap">
                         <span className="flex items-center gap-1 font-mono">
@@ -1470,6 +1558,21 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
                           <div className="text-[10px] font-bold text-slate-500 space-y-0.5 min-w-0">
                             {op.operationId && (
                               <div className="font-mono text-slate-400">Operação: <span className="text-slate-700 font-black">{op.operationId}</span></div>
+                            )}
+                            {op.damageType && (
+                              <div className="text-red-700">
+                                Avaria: <span className="font-black">{op.damageType}</span>
+                                {op.damageDisposition ? ` • destino: ${op.damageDisposition}` : ""}
+                                {op.damageResponsible ? ` • ${op.damageResponsible}` : ""}
+                              </div>
+                            )}
+                            {op.warrantyProtocol && (
+                              <div className="text-amber-800">
+                                Garantia: processo <span className="font-mono font-black">{op.warrantyProtocol}</span>
+                                {op.warrantySupplier ? ` • ${op.warrantySupplier}` : ""}
+                                {op.warrantyStatus ? ` • ${WARRANTY_STATUS_LABELS[op.warrantyStatus as keyof typeof WARRANTY_STATUS_LABELS] || op.warrantyStatus}` : ""}
+                                {op.warrantyOutcome ? ` • ${op.warrantyOutcome}` : ""}
+                              </div>
                             )}
                             {op.vehiclePlate && <div>Placa: <span className="font-mono font-black text-slate-700">{op.vehiclePlate}</span></div>}
                             {op.observation && <div className="italic text-slate-400 truncate max-w-md">Obs.: {op.observation}</div>}
@@ -1979,6 +2082,110 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
                         placeholder="Descreva o motivo da operação *"
                         className={`w-full px-3 py-2 text-xs text-slate-800 bg-white border border-slate-200 rounded-xl outline-none focus:ring-4 transition-all font-semibold ${accent.ring}`}
                       />
+                    )}
+
+                    {/* Avaria: tipo (obrigatório), destino do pneu e responsável.
+                        É o que separa "perdemos 12 pneus" de "perdemos 12 por
+                        bolha na recapagem — achar o lote". */}
+                    {mode === "SAIDA" && isDamageReason(effectiveReason) && (
+                      <div className="rounded-xl border border-red-200 bg-red-50/60 p-3 space-y-2.5">
+                        <p className="text-[10px] font-black uppercase tracking-wider text-red-700">Dados da avaria</p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">Tipo de avaria *</label>
+                            <select
+                              value={damageType}
+                              onChange={e => setDamageType(e.target.value)}
+                              className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-red-200 rounded-xl outline-none focus:ring-2 focus:ring-red-400/30 font-bold cursor-pointer"
+                            >
+                              <option value="">Escolher o tipo…</option>
+                              {DAMAGE_TYPES.map(t => (
+                                <option key={t} value={t}>{t}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">Destino do pneu avariado</label>
+                            <select
+                              value={damageDisposition}
+                              onChange={e => setDamageDisposition(e.target.value)}
+                              className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-red-200 rounded-xl outline-none focus:ring-2 focus:ring-red-400/30 font-bold cursor-pointer"
+                            >
+                              {DAMAGE_DISPOSITIONS.map(t => (
+                                <option key={t} value={t}>{t}</option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">Responsável / onde aconteceu</label>
+                          <input
+                            type="text"
+                            value={damageResponsible}
+                            onChange={e => setDamageResponsible(e.target.value)}
+                            placeholder="Ex: descarga do caminhão, montagem, cliente — quem foi"
+                            className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-red-200 rounded-xl outline-none focus:ring-2 focus:ring-red-400/30 font-semibold"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Garantia: protocolo (obrigatório) liga a saída ao retorno e
+                        ao caso acompanhado na tela Avarias e Garantias. */}
+                    {((mode === "SAIDA" && isWarrantyOutReason(effectiveReason)) ||
+                      (mode === "ENTRADA" && isWarrantyReturnReason(effectiveReason))) && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 space-y-2.5">
+                        <p className="text-[10px] font-black uppercase tracking-wider text-amber-800">Dados da garantia</p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">Nº do processo / protocolo *</label>
+                            <input
+                              type="text"
+                              value={warrantyProtocol}
+                              onChange={e => setWarrantyProtocol(e.target.value)}
+                              placeholder="Ex: 4821-A ou GAR-2026-331"
+                              className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-amber-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-400/30 font-mono font-bold uppercase"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">Fornecedor da garantia</label>
+                            <input
+                              type="text"
+                              value={warrantySupplier}
+                              onChange={e => setWarrantySupplier(e.target.value)}
+                              placeholder="A fábrica/distribuidora do processo"
+                              className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-amber-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-400/30 font-semibold"
+                            />
+                          </div>
+                          {mode === "SAIDA" ? (
+                            <div>
+                              <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">Status inicial do processo</label>
+                              <select
+                                value={warrantyStatus}
+                                onChange={e => setWarrantyStatus(e.target.value)}
+                                className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-amber-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-400/30 font-bold cursor-pointer"
+                              >
+                                {WARRANTY_STATUSES.map(s => (
+                                  <option key={s} value={s}>{WARRANTY_STATUS_LABELS[s]}</option>
+                                ))}
+                              </select>
+                            </div>
+                          ) : (
+                            <div>
+                              <label className="block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1">Como a garantia voltou</label>
+                              <select
+                                value={warrantyOutcome}
+                                onChange={e => setWarrantyOutcome(e.target.value)}
+                                className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-amber-200 rounded-xl outline-none focus:ring-2 focus:ring-amber-400/30 font-bold cursor-pointer"
+                              >
+                                {WARRANTY_OUTCOMES.map(t => (
+                                  <option key={t} value={t}>{t}</option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

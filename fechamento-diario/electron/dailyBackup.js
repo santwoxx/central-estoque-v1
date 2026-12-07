@@ -613,6 +613,7 @@ async function buildWorkbook(data) {
       { header: 'SALDO APÓS', key: 'after', width: 10 },
       { header: 'CLIENTE/FORNECEDOR', key: 'party', width: 22 },
       { header: 'DOCUMENTO', key: 'doc', width: 12 },
+      { header: 'OCORRÊNCIA (AVARIA/GARANTIA)', key: 'occurrence', width: 34 },
       { header: 'TOTAL', key: 'total', width: 12, fmt: MONEY },
       { header: 'OPERADOR', key: 'user', width: 24 }
     ],
@@ -628,6 +629,16 @@ async function buildWorkbook(data) {
       after: typeof m.balanceAfter === 'number' ? m.balanceAfter : null,
       party: m.partyName || '',
       doc: m.docNumber || '',
+      // O detalhe estruturado do lançamento, numa coluna só para ler de
+      // relance: tipo da avaria + destino, ou protocolo + status/resultado.
+      occurrence: [
+        m.damageType ? `Avaria: ${m.damageType}` : '',
+        m.damageDisposition || '',
+        m.damageResponsible || '',
+        m.warrantyProtocol ? `Garantia ${m.warrantyProtocol}` : '',
+        m.warrantySupplier || '',
+        m.warrantyOutcome || ((m.warrantyStatus || '').replace(/_/g, ' ').toLowerCase())
+      ].filter(Boolean).join(' • '),
       total: num(m.totalAmount) || null,
       user: m.approvedByName || m.userEmail || ''
     })),
@@ -869,7 +880,7 @@ async function writeClosing({ baseFolder, data }) {
 const FULL_BACKUP_SECTIONS = [
   'stock', 'stock_costs', 'companies', 'custom_credentials', 'movements',
   'users', 'transfers', 'stock_exits', 'suggestions', 'signature_requests',
-  'suppliers', 'customers'
+  'suppliers', 'customers', 'warranty_cases'
 ];
 
 async function writeFullBackup({ baseFolder, data }) {
