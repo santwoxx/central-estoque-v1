@@ -5,6 +5,8 @@ import { useToday } from "../hooks/useToday";
 import { isErpSyncWrite } from "../utils/erpSync";
 import type { ErpFiles } from "../erpFiles";
 import StoreChip from "./StoreChip";
+import PartiesManager from "./PartiesManager";
+import { useParties } from "../hooks/useParties";
 import ProductPhotosModal, { ProductPhotoThumb } from "./ProductPhotos";
 import { canEditProductPhotos } from "../utils/productPhotos";
 import ProductLineTabs, { usePersistentLineFilter } from "./ProductLineTabs";
@@ -524,6 +526,18 @@ export default function StockTable({
   // Posição (só na aba Carga): direcional, tração... ou "sem posição".
   const [positionFilter, setPositionFilter] = useState<PositionFilter>("ALL");
 
+  // Produtos ou Fornecedores/Clientes: Cadastros e Ajustes abriga os dois.
+  // Produtos é a tela de sempre; a outra é o cadastro salvo de quem fornece
+  // e de quem compra (components/PartiesManager.tsx), sem sair desta aba.
+  const [cadastroSection, setCadastroSection] = useState<"produtos" | "partes">("produtos");
+  const parties = useParties(user);
+  // Fornecedores já escritos no campo de compra dos pneus — oferecidos no
+  // cadastro para o nome digitado uma vez não se perder nem mudar de grafia.
+  const historySupplierNames = useMemo(
+    () => Array.from(new Set(items.map(item => (item.supplier || "").trim()).filter(Boolean))),
+    [items]
+  );
+
   // Janela de fotos aberta. Guarda o ID e não o objeto: o documento da lista
   // é atualizado em tempo real, e a janela tem que enxergar a versão de agora.
   const [photoItemId, setPhotoItemId] = useState<string | null>(null);
@@ -586,6 +600,7 @@ export default function StockTable({
               placeholder="Ex: distribuidora ou fábrica"
               value={formSupplier}
               onChange={(e) => setFormSupplier(e.target.value)}
+              list="cadastro-fornecedores"
               className={inputClass}
             />
           </div>
@@ -1753,8 +1768,91 @@ export default function StockTable({
 
   const checkoutSelectedItemRef = items.find(i => i.id === checkoutSelectedItemId) || null;
 
+  // Troca Produtos <-> Fornecedores/Clientes no alto de Cadastros e Ajustes.
+  // O cadastro salvo mora na própria assinatura (useParties): trocar de
+  // seção não desmonta a tela de produtos nem perde o que foi digitado nela.
+  const sectionToggle = (
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        onClick={() => setCadastroSection("produtos")}
+        className={`px-4 py-2 rounded-xl border text-xs font-black uppercase tracking-wider cursor-pointer transition-all ${
+          cadastroSection === "produtos"
+            ? "bg-slate-900 border-slate-900 text-white shadow-md"
+            : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+        }`}
+      >
+        Produtos
+      </button>
+      <button
+        type="button"
+        onClick={() => setCadastroSection("partes")}
+        className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-black uppercase tracking-wider cursor-pointer transition-all ${
+          cadastroSection === "partes"
+            ? "bg-slate-900 border-slate-900 text-white shadow-md"
+            : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+        }`}
+      >
+        Fornecedores e Clientes
+        <span className={`font-mono ${cadastroSection === "partes" ? "text-gold-400" : "text-slate-400"}`}>
+          {parties.suppliers.filter(p => p.active !== false).length + parties.customers.filter(p => p.active !== false).length}
+        </span>
+      </button>
+      <span className="text-[10px] font-bold text-slate-400">
+        Cadastros salvos no banco — continuam aqui ao fechar o sistema.
+      </span>
+    </div>
+  );
+
+  // Autocomplete dos campos de texto livre que já existiam (fornecedor na
+  // compra, cliente na saída): sugere os cadastrados da loja, mas texto
+  // livre continua aceito — cadastrar é o caminho para o nome parar de ser
+  // redigitado, não uma trava nova.
+  const supplierOptions = parties.suppliers.filter(
+    p => p.active !== false && (!formCompanyId || p.companyId === formCompanyId)
+  );
+  const checkoutCompanyId = checkoutItems[0]?.itemRef.companyId || user.companyId || "";
+  const customerOptions = parties.customers.filter(
+    p => p.active !== false && (!checkoutCompanyId || p.companyId === checkoutCompanyId)
+  );
+  const partiesDatalists = (
+    <>
+      <datalist id="cadastro-fornecedores">
+        {supplierOptions.map(p => (
+          <option key={p.id} value={p.name}>{p.document || p.companyName}</option>
+        ))}
+      </datalist>
+      <datalist id="cadastro-clientes">
+        {customerOptions.map(p => (
+          <option key={p.id} value={p.name}>{p.document || p.companyName}</option>
+        ))}
+      </datalist>
+    </>
+  );
+
+  if (cadastroSection === "partes") {
+    return (
+      <div className="space-y-5 animate-fadeIn">
+        {sectionToggle}
+        <PartiesManager
+          user={user}
+          companies={companies}
+          suppliers={parties.suppliers}
+          customers={parties.customers}
+          loading={parties.loading}
+          loadError={parties.error}
+          onSave={parties.save}
+          onSetActive={parties.setActive}
+          historySupplierNames={historySupplierNames}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5 animate-fadeIn">
+      {sectionToggle}
+      {partiesDatalists}
       {/* Abas de linha: tudo abaixo (indicadores, filtros, tabela) mostra só a
           linha escolhida — "capital estimado" na aba Carga é o capital em
           pneu de caminhão. */}
@@ -3283,6 +3381,7 @@ export default function StockTable({
                         placeholder="Ex: João da Silva"
                         value={checkoutClientName}
                         onChange={(e) => setCheckoutClientName(e.target.value)}
+                        list="cadastro-clientes"
                         className="w-full px-3 py-1.5 border border-slate-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-gold-500/20 focus:border-gold-500 bg-white text-slate-900 font-semibold"
                       />
                     </div>

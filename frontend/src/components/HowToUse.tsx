@@ -382,11 +382,14 @@ export default function HowToUse() {
                 <li>
                   <strong className="text-slate-900">Uma vez por semana</strong>, no lugar do arquivo do dia, o administrador
                   recebe o <strong className="text-slate-900">backup completo</strong>: produtos e preços, filiais, acessos,
-                  transferências, baixas, reservas, sugestões e o último mês de movimentos.
+                  transferências, baixas, reservas, sugestões, os cadastros de fornecedores e
+                  clientes e o último mês de movimentos.
                 </li>
                 <li>
                   <strong className="text-slate-900">Fechamento do Dia</strong> (programa da bandeja do Windows): salva às 18h
-                  a planilha do dia e uma cópia que restaura.
+                  a planilha do dia (com abas de fornecedores e clientes cadastrados) e uma cópia que
+                  restaura — e, a cada 7 dias, o backup completo do sistema sozinho, na pasta
+                  <strong className="text-slate-900"> backup-completo</strong>.
                 </li>
               </ul>
               <p>

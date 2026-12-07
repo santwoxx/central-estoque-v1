@@ -150,7 +150,9 @@
     <h1>Fechamento do Dia</h1>
     <div class="sub">
       Entre uma vez só. Depois disso o programa fica ligado e salva sozinho,
-      todo dia às 18h, a planilha de vendas, o estoque e o movimento da loja.
+      todo dia às 18h, a planilha de vendas, o estoque, o movimento e os
+      fornecedores/clientes cadastrados — e a cada 7 dias, o backup completo
+      do sistema.
     </div>
 
     <div id="login-msg"></div>
@@ -219,6 +221,10 @@
         <span>Último fechamento salvo</span>
         <b id="last-closed">—</b>
       </div>
+      <div class="last">
+        <span>Último backup completo (automático, a cada 7 dias)</span>
+        <b id="last-full-backup">—</b>
+      </div>
     </div>
 
     <div id="main-msg"></div>
@@ -227,7 +233,19 @@
       <button id="btn-save" class="primary" type="button">Salvar o fechamento de hoje agora</button>
       <p class="hint">
         Útil se a loja fechar mais cedo. Pode salvar quantas vezes quiser: o arquivo do dia é
-        substituído pelo mais recente.
+        substituído pelo mais recente. O fechamento baixa também os fornecedores e clientes
+        cadastrados (abas Fornecedores e Clientes da planilha).
+      </p>
+    </div>
+
+    <div class="card">
+      <button id="btn-full-backup" class="dark" type="button">Baixar o backup completo agora</button>
+      <p class="hint">
+        O backup completo do sistema — estoque, movimentos dos últimos 35 dias, empresas,
+        acessos, transferências, baixas e os cadastros de fornecedores e clientes — no mesmo
+        formato que a tela Restaurar do sistema lê. Sozinho, ele é salvo a cada 7 dias na pasta
+        <b>backup-completo</b>, logo após o fechamento. Guarde o arquivo em lugar seguro:
+        ele contém as senhas dos operadores.
       </p>
     </div>
 

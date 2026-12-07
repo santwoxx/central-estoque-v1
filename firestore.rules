@@ -369,6 +369,79 @@ service cloud.firestore {
       );
     }
 
+    // ─────────────────────────────────────────────────────────────
+    // Fornecedores e clientes cadastrados (Cadastros e Ajustes)
+    //
+    // `suppliers/{id}` e `customers/{id}`: o cadastro de contato de UMA loja
+    // (`companyId`). Telefone, e-mail, CPF/CNPJ e endereço de cliente de uma
+    // filial não podem aparecer na outra — por isso a leitura do dono exige
+    // a consulta com `where companyId == a loja dele` (o app faz assim) e a
+    // escrita exige `companyId` batendo com a loja do perfil dos dois lados.
+    //
+    // INATIVAR NÃO APAGA: a tela nunca exclui estes documentos (`active`
+    // vira false). O delete fica só para o administrador, como faxina
+    // deliberada — a regra não precisa dele para o sistema funcionar.
+    // ─────────────────────────────────────────────────────────────
+    function canManageParty(data) {
+      return isAdmin() || (
+        isAlimentador() &&
+        myCompanyId() != '' &&
+        data.get('companyId', '') == myCompanyId()
+      );
+    }
+
+    match /suppliers/{partyId} {
+      allow read: if canManageParty(resource.data);
+
+      allow create: if canManageParty(request.resource.data) &&
+        request.resource.data.kind == 'FORNECEDOR' &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 200 &&
+        request.resource.data.companyId is string &&
+        request.resource.data.companyId != '' &&
+        request.resource.data.active is bool;
+
+      allow update: if canManageParty(resource.data) &&
+        canManageParty(request.resource.data) &&
+        request.resource.data.kind == resource.data.kind &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 200 &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['name', 'document', 'contactName', 'phone', 'email', 'address',
+                    'city', 'state', 'notes', 'companyId', 'companyName', 'active',
+                    'updatedByUid', 'updatedByName', 'updatedAt']);
+
+      allow delete: if isAdmin();
+    }
+
+    match /customers/{partyId} {
+      allow read: if canManageParty(resource.data);
+
+      allow create: if canManageParty(request.resource.data) &&
+        request.resource.data.kind == 'CLIENTE' &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 200 &&
+        request.resource.data.companyId is string &&
+        request.resource.data.companyId != '' &&
+        request.resource.data.active is bool;
+
+      allow update: if canManageParty(resource.data) &&
+        canManageParty(request.resource.data) &&
+        request.resource.data.kind == resource.data.kind &&
+        request.resource.data.name is string &&
+        request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 200 &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['name', 'document', 'contactName', 'phone', 'email', 'address',
+                    'city', 'state', 'notes', 'companyId', 'companyName', 'active',
+                    'updatedByUid', 'updatedByName', 'updatedAt']);
+
+      allow delete: if isAdmin();
+    }
+
     // Movements Collection rules (Audit Logs)
     match /movements/{movementId} {
       // Admins and Vendedores can read all movements.

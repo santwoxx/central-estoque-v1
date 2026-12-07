@@ -259,8 +259,9 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
   };
 
   // Backup completo: tudo o que o sistema guarda, num arquivo só — estoque,
-  // movimentos, empresas, acessos, usuários, transferências, baixas e
-  // sugestões (ver utils/fullBackup.ts). Empresas e acessos saem do que a tela
+  // movimentos, empresas, acessos, usuários, transferências, baixas,
+  // sugestões e os cadastros de fornecedores/clientes (ver
+  // utils/fullBackup.ts). Empresas e acessos saem do que a tela
   // já carregou, no mesmo formato de antes, que é o que o Restaurar lê.
   const handleExportBackup = async () => {
     setExporting(true);
@@ -306,7 +307,7 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
       return;
     }
 
-    if (!window.confirm("ATENÇÃO MÁXIMA: Esta ação irá excluir TODOS os dados atuais do estoque, filiais e operadores e substituí-los pelo backup. Tem certeza absoluta?")) {
+    if (!window.confirm("ATENÇÃO MÁXIMA: Esta ação irá excluir TODOS os dados atuais do estoque, filiais e operadores e substituí-los pelo backup. Fornecedores e clientes cadastrados que já estão no sistema NÃO são apagados: os que vierem no backup são gravados/atualizados por cima, e os que não vierem ficam como estão. Tem certeza absoluta?")) {
       return;
     }
 
@@ -374,6 +375,45 @@ export default function UsersAdmin({ companies, currentUser, stock, costProtecti
           }
         });
       });
+
+      // Fornecedores e clientes: restauracao ADITIVA, nunca destrutiva.
+      // Eles NAO entram no batchDelete acima de proposito: um backup antigo
+      // (feito antes de existir cadastro de contato, ou so com os contatos
+      // de uma loja) nao pode apagar o cadastro que existe hoje. O que
+      // vier no arquivo e gravado por cima do documento de mesmo id;
+      // o que nao vier, fica como esta. Backup do executavel de fechamento
+      // e backup completo da web trazem as duas colecoes no mesmo formato.
+      const partyCollections: Array<[string, string]> = [
+        ["suppliers", "FORNECEDOR"],
+        ["customers", "CLIENTE"]
+      ];
+      for (const [collectionName, kind] of partyCollections) {
+        const rows = backupData[collectionName];
+        if (!Array.isArray(rows)) continue;
+        rows.forEach((p: any) => {
+          if (!p || !p.id || !p.name) return;
+          const { id, ...rest } = p;
+          allWrites.push({
+            ref: doc(db, collectionName, id),
+            data: {
+              document: "",
+              contactName: "",
+              phone: "",
+              email: "",
+              address: "",
+              city: "",
+              state: "",
+              notes: "",
+              ...rest,
+              kind,
+              active: rest.active !== false,
+              companyId: rest.companyId || "",
+              companyName: rest.companyName || "",
+              updatedAt: serverTimestamp()
+            }
+          });
+        });
+      }
 
       // Add Movements
       if (backupData.movements) {

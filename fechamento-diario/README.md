@@ -2,7 +2,9 @@
 
 Programa separado, de uma tarefa só: **todo dia às 18h, sem ninguém clicar,
 salva numa pasta do computador a planilha do dia** — vendas, estoque, movimento,
-transferências, baixas pendentes e a conferência de saldo.
+transferências, baixas pendentes, os fornecedores e clientes cadastrados e a
+conferência de saldo. E **a cada 7 dias salva também o backup completo do
+sistema**, sozinho, para ninguém esquecer de baixar a cópia de segurança.
 
 Fica escondido na bandeja do Windows (perto do relógio). Não edita estoque e
 não tem abas: entra com a mesma conta que a pessoa usa no sistema, lê, grava e
@@ -16,7 +18,8 @@ Um arquivo por dia, organizado por mês
 | Arquivo | Para quê |
 |---|---|
 | `Fechamento <loja> <data>.xlsx` | A planilha para ler. Abre direto no Excel. |
-| `backup\fechamento-<loja>-<data>.json` | A cópia que **restaura**: é o formato que a tela *Restaurar Backup* do sistema lê. |
+| `backup\fechamento-<loja>-<data>.json` | A cópia do dia que **restaura o estoque**: é o formato que a tela *Restaurar Backup* do sistema lê, agora também com `suppliers`/`customers` (contatos) e a lista do que faltou baixar. |
+| `backup-completo\<AAAA-MM>\backup-completo-<loja>-<data>.json` | O **backup completo do sistema** (a cada 7 dias, automático): mesmo formato do backup completo da web (v2.2) — estoque com custo, empresas, acessos, movimentos dos últimos 35 dias, transferências, baixas, sugestões e fornecedores/clientes. É a cópia para reconstruir o sistema, não só o dia. |
 
 Abas da planilha:
 
@@ -30,13 +33,17 @@ Abas da planilha:
 | **Transferências** | Os pedidos entre lojas que andaram no dia. |
 | **Baixas pendentes** | Pneus presos esperando aprovação na hora do fechamento. |
 | **Conferência** | Pneus cujo saldo no cadastro **não bate** com o último movimento registrado. Vazia é o resultado bom. |
+| **Fornecedores** | Todos os fornecedores cadastrados da loja no fechamento (nome, CPF/CNPJ, contato, telefone/WhatsApp, e-mail, endereço, cidade/UF, observações, situação). Inativo aparece como inativo — a planilha é o retrato, não a lista filtrada. |
+| **Clientes** | Todos os clientes cadastrados, nas mesmas colunas. No **Resumo**, as duas contagens e o aviso de contatos baixados — ou o motivo, quando a leitura falhou. |
+
+O Resumo também avisa quando o **backup completo da semana** foi salvo junto.
 
 **Quem vê o quê:** o administrador recebe **todas as lojas** numa planilha só;
 o dono da loja recebe a dele. Vendedor não usa este programa.
 
 ## Como instalar (para enviar a quem vai usar)
 
-1. Baixe `Fechamento-Central-Estoque-Setup-2.1.1.exe` e abra.
+1. Baixe `Fechamento-Central-Estoque-Setup-2.2.0.exe` e abra.
 2. O Windows vai mostrar **"O Windows protegeu o computador"**. É porque o
    programa não tem assinatura digital paga — não é vírus. Clique em
    **Mais informações** → **Executar assim mesmo**.
@@ -65,6 +72,24 @@ o dono da loja recebe a dele. Vendedor não usa este programa.
 - **Sem login?** Avisa com uma notificação e abre a janela.
 - Tem também o botão **Salvar o fechamento de hoje agora**, para quando a loja
   fechar mais cedo. Salvar de novo no mesmo dia substitui o arquivo do dia.
+- **Todo fechamento baixa os contatos**: as abas **Fornecedores** e **Clientes**
+  são o retrato do cadastro (Cadastros e Ajustes do sistema) naquele momento —
+  num dia recuperado, são os contatos da recuperação, como o estoque. Se a
+  leitura falhar (por exemplo, regra do Firestore ainda não publicada com os
+  blocos `suppliers`/`customers`), o Resumo e as abas dizem isso na cara em vez
+  de mostrar lista vazia, e o JSON sai com `faltou: ["suppliers", "customers"]`.
+- **Backup completo a cada 7 dias, automático**: logo após o primeiro
+  fechamento salvo desde a última cópia, o programa baixa o backup completo
+  do sistema (movimentos dos últimos 35 dias, como o automático da web) para
+  `backup-completo\<AAAA-MM>\` e avisa na notificação do fechamento. A marca
+  só anda quando o arquivo foi gravado de verdade; se falhar, vem o aviso e a
+  tentativa se repete no próximo fechamento. O botão **Baixar o backup
+  completo agora** (e o item igual na bandeja) força na hora.
+- O escopo do backup completo é o de quem está logado: administrador recebe
+  tudo; dono da loja recebe a loja dele (estoque, movimentos, transferências,
+  baixas, sugestões e contatos dela; credenciais só dos vendedores dela).
+  Usuários e pedidos de assinatura do motorista só entram no backup do
+  administrador — e isso fica escrito em `conteudo.detalhes` do arquivo.
 
 ## Segurança
 
@@ -77,6 +102,10 @@ o dono da loja recebe a dele. Vendedor não usa este programa.
   programa só o comprovante do Google, amarrado a um código de uso único.
 - O programa escuta só em `localhost`, e só entrega os arquivos da própria
   tela.
+- **O backup completo contém senhas de operadores** (é o mesmo arquivo que o
+  sistema gera em Operadores e Senhas → Backup completo). Guarde a pasta
+  `backup-completo` em lugar seguro e não compartilhe o arquivo — quem tiver
+  ele tem as credenciais do sistema.
 
 ## Desenvolvimento
 

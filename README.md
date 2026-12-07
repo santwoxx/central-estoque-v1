@@ -77,3 +77,16 @@ A coleção `stock` é pública, porque o catálogo `/consulta` a lê sem login.
 - O dono guarda no máximo 12 produtos por gravação. A regra confere a loja de cada produto com um `get()`, e o Firebase aceita 20 consultas por gravação em lote.
 
 **Só começa a valer depois de publicar** `firestore.rules`, com o bloco `match /stock_costs/{itemId}`, do mesmo jeito das fotos. Antes disso, a leitura é recusada e o sistema funciona como sempre funcionou. A situação aparece em **Operadores e Senhas > Backup & Restauração**.
+
+## Fornecedores e clientes cadastrados
+
+Em **Cadastros e Ajustes**, a sub-aba **Fornecedores e Clientes** guarda o cadastro de contato de cada loja: nome/razão social, CPF/CNPJ, contato, telefone/WhatsApp, e-mail, endereço, cidade/UF e observações. Os nomes aparecem como sugestão no campo fornecedor do cadastro do pneu e no cliente da saída (texto livre continua aceito), e os fornecedores que já aparecem digitados nos pneus são oferecidos para virar cadastro com um toque. Detalhes em `frontend/src/utils/parties.ts`, `frontend/src/hooks/useParties.ts` e `frontend/src/components/PartiesManager.tsx`.
+
+Como o cadastro não se perde:
+
+- Mora no Firestore (`suppliers/{id}` e `customers/{id}`), sempre preso a uma loja; o administrador lê/escreve em qualquer loja, o dono só na dele, vendedor e consulta pública não leem. A tela só avisa "salvo" depois que o banco confirma a gravação.
+- **Inativar não apaga**: cadastro desligado sai da lista e dos autocompletes, mas o documento fica guardando quem foi o fornecedor da compra / o cliente da venda, e pode ser reativado. A tela não oferece excluir.
+- Entra no **backup completo** da web (manual e automático semanal) e no **backup automático do executável** `fechamento-diario` (a cada 7 dias, na pasta `backup-completo`).
+- A **restauração é aditiva** para contatos: os que vierem no arquivo são gravados/atualizados por cima, e os que já estão no banco nunca são apagados por um backup antigo — restaurar um arquivo sem `suppliers`/`customers` não mexe neles.
+
+**As regras do Firestore precisam estar publicadas** com os blocos `match /suppliers/{partyId}` e `match /customers/{partyId}` de `firestore.rules` (mesmo aviso das fotos e dos custos). Sem elas, o banco recusa ler e gravar e a tela mostra o aviso — nada é salvo pela metade.

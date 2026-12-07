@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const crypto = require('crypto');
-const { writeClosing } = require('./dailyBackup');
+const { writeClosing, writeFullBackup } = require('./dailyBackup');
 
 // ─────────────────────────────────────────────────────────────────
 // FECHAMENTO CENTRAL ESTOQUE — processo principal
@@ -18,11 +18,24 @@ const { writeClosing } = require('./dailyBackup');
 //   • entra com conta Google (antes recusava — e é o caso do dono);
 //   • administrador recebe TODAS as lojas numa planilha só;
 //   • não guarda senha nenhuma no disco (antes guardava em texto puro).
+//
+// O que mudou na versão 2.2 (backup automático de verdade):
+//   • todo fechamento baixa também os FORNECEDORES e CLIENTES cadastrados
+//     (abas próprias na planilha + arrays no JSON do dia);
+//   • a cada 7 dias, logo após um fechamento salvo, o programa baixa ainda
+//     o BACKUP COMPLETO do sistema (formato 2.2 da web, restaurável pela
+//     tela Restaurar) para a pasta backup-completo — ninguém precisa
+//     lembrar de clicar. O botão "Baixar o backup completo agora" força.
 // ─────────────────────────────────────────────────────────────────
 
 const CLOSE_HOUR = 18;
 const RETRY_MINUTES = 15;
 const MAX_CATCHUP_DAYS = 7;
+// Backup completo automático a cada 7 dias, na esteira do fechamento das
+// 18h: ler o histórico inteiro todo dia estouraria a cota gratuita do
+// Firebase; uma vez por semana (movimentos dos últimos 35 dias, como o
+// automático da web) é a cópia que não deixa o sistema sem saída.
+const FULL_BACKUP_DAYS = 7;
 
 // Porta FIXA de propósito. O login fica salvo no armazenamento do navegador
 // interno, que é separado por origem — e a porta faz parte da origem. Com porta
@@ -54,6 +67,7 @@ function start() {
   let rendererReady = false;
   let lastSavedFolder = null;
   let runInFlight = null;
+  let fullInFlight = false;
   let nextRetryAt = 0;
   let pendingGoogle = null;
   const pendingRuns = new Map();
@@ -288,6 +302,7 @@ function start() {
       Menu.buildFromTemplate([
         { label: 'Abrir', click: showWindow },
         { label: 'Salvar o fechamento agora', click: () => runClosing(dayKey(new Date()), { manual: true }) },
+        { label: 'Salvar o backup completo agora', click: () => runFullBackup({ manual: true, force: true }) },
         { label: 'Abrir pasta dos fechamentos', click: openFolder },
         { type: 'separator' },
         { label: 'Sair do programa', click: () => { quitting = true; app.quit(); } }
@@ -380,6 +395,18 @@ function start() {
       markClosed(day);
       nextRetryAt = 0;
 
+      // Backup completo semanal na esteira do fechamento que acabou de
+      // salvar: é o momento em que o programa já leu o banco e está acordado.
+      // Em silêncio aqui — quem fala é a notificação do fechamento, com o
+      // resultado embutido; falhar aqui nunca derruba o fechamento já salvo.
+      let fullNote = '';
+      if (fullBackupDue()) {
+        const full = await runFullBackup({ quiet: true, force: true });
+        fullNote = full.ok
+          ? ` Backup completo da semana salvo: ${full.counts.suppliers || 0} fornecedor(es), ${full.counts.customers || 0} cliente(s), ${full.counts.stock || 0} produto(s).`
+          : ` ATENÇÃO: o backup completo da semana não foi salvo (${full.error || 'erro desconhecido'}).`;
+      }
+
       const s = result.stats;
       notify(
         `Fechamento de ${formatDayLabel(day)} salvo`,
@@ -389,6 +416,8 @@ function start() {
           `${s.sales} venda(s) · ${brl(s.salesValue)}` +
           (s.pending ? ` · ${s.pending} baixa(s) esperando aprovação` : '') +
           (s.divergences ? ` · ATENÇÃO: ${s.divergences} divergência(s) de saldo` : '') +
+          (s.partiesError ? ' · ATENÇÃO: fornecedores/clientes não baixados — falta publicar as regras do banco' : '') +
+          fullNote +
           '. Toque para abrir a pasta.',
         () => shell.openPath(result.folder)
       );
@@ -414,10 +443,73 @@ function start() {
     if (!cfg.lastClosedDay || day > cfg.lastClosedDay) writeConfig({ lastClosedDay: day });
   }
 
+  // ── Backup completo automático (a cada 7 dias) ──────────────────
+  // Vence pelo relógio, não pelo calendário: 7×24h desde a última cópia
+  // BEM-SUCEDIDA (a marca só anda quando o arquivo foi gravado — falha não
+  // finge que salvou). Quem dispara é um fechamento salvo: ou o das 18h, ou
+  // a recuperação de dia perdido, ou o botão Salvar agora. Falha do backup
+  // NUNCA derruba o fechamento, que já foi gravado e é a cópia do dia.
+  function fullBackupDue() {
+    const raw = readConfig().lastFullBackupAt;
+    const last = raw ? new Date(raw).getTime() : NaN;
+    if (!last || Number.isNaN(last)) return true;
+    return Date.now() - last >= FULL_BACKUP_DAYS * 86400000 - 60 * 60000; // 1h de folga
+  }
+
+  async function runFullBackup(opts = {}) {
+    if (fullInFlight) return { ok: false, error: 'Já existe um backup completo sendo baixado.' };
+    if (!opts.force && !opts.manual && !fullBackupDue()) return { ok: true, skipped: true };
+    fullInFlight = true;
+    try {
+      if (!mainWindow) createWindow();
+      const collected = await askRenderer({ purpose: 'full-backup' }, 10 * 60 * 1000);
+      if (!collected.ok) {
+        const error = collected.error || 'Não consegui ler o banco para o backup completo.';
+        if (!opts.quiet) {
+          notify(
+            'Backup completo não foi salvo',
+            collected.reason === 'login'
+              ? 'O programa está sem login. Toque aqui para entrar.'
+              : `${error} Vou tentar de novo no próximo fechamento.`,
+            collected.reason === 'login' ? showWindow : undefined
+          );
+        }
+        return { ok: false, error };
+      }
+
+      const result = await writeFullBackup({ baseFolder: currentFolder(), data: collected.data });
+      writeConfig({ lastFullBackupAt: new Date().toISOString() });
+      const c = result.counts;
+      const faltouNote = result.faltou && result.faltou.length
+        ? ` Atenção: não veio ${result.faltou.join(', ')} (está escrito no arquivo).`
+        : '';
+      if (!opts.quiet) {
+        notify(
+          'Backup completo salvo',
+          `${c.stock || 0} produto(s) · ${c.suppliers || 0} fornecedor(es) · ${c.customers || 0} cliente(s) ` +
+          `em backup-completo/${result.fileName}.${faltouNote} Toque para abrir a pasta.`,
+          () => shell.openPath(result.folder)
+        );
+      }
+      sendState();
+      return { ok: true, folder: result.folder, file: result.file, fileName: result.fileName, counts: c, faltou: result.faltou || [] };
+    } catch (err) {
+      console.error('[Fechamento] Falha no backup completo:', err);
+      const error = (err && err.message) || 'Erro desconhecido ao gravar o backup completo.';
+      if (!opts.quiet) notify('Backup completo não foi salvo', `${error} Vou tentar de novo no próximo fechamento.`);
+      return { ok: false, error };
+    } finally {
+      fullInFlight = false;
+    }
+  }
+
   function sendState() {
     if (!mainWindow) return;
     const cfg = readConfig();
-    mainWindow.webContents.send('state:changed', { lastClosedDay: cfg.lastClosedDay || null });
+    mainWindow.webContents.send('state:changed', {
+      lastClosedDay: cfg.lastClosedDay || null,
+      lastFullBackupAt: cfg.lastFullBackupAt || null
+    });
   }
 
   // Dias que passaram sem fechamento (computador desligado às 18h). Só olha
@@ -488,6 +580,7 @@ function start() {
     return {
       folder: currentFolder(),
       lastClosedDay: cfg.lastClosedDay || null,
+      lastFullBackupAt: cfg.lastFullBackupAt || null,
       closeHour: CLOSE_HOUR,
       version: app.getVersion(),
       autostart: autostartWanted()
@@ -514,6 +607,7 @@ function start() {
   });
 
   ipcMain.handle('closing:run-now', () => runClosing(dayKey(new Date()), { manual: true }));
+  ipcMain.handle('backup:run-now', () => runFullBackup({ manual: true, force: true }));
 
   ipcMain.on('closing:collected', (_e, msg) => {
     const waiting = msg && pendingRuns.get(msg.id);

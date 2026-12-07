@@ -12,6 +12,12 @@ const path = require('path');
 //   <pasta>/<AAAA-MM>/Fechamento <escopo> <AAAA-MM-DD>.xlsx  — para ler
 //   <pasta>/<AAAA-MM>/backup/fechamento-<escopo>-<AAAA-MM-DD>.json — para restaurar
 //
+// E, a cada 7 dias (configurado no main.js), o BACKUP COMPLETO do sistema:
+//   <pasta>/backup-completo/<AAAA-MM>/backup-completo-<escopo>-<AAAA-MM-DD>.json
+// no mesmo formato do backup completo da web (backupVersion 2.2), incluindo
+// os cadastros de fornecedores e clientes — é a cópia de segurança que
+// restaura o sistema inteiro, não só o estoque do dia. Ver writeFullBackup.
+//
 // ANTES eram quatro CSVs soltos numa pasta por dia. Uma planilha com abas é o
 // que o dono abre no fim do dia; o JSON continua existindo porque é o formato
 // que a tela "Restaurar Backup" do sistema lê.
@@ -242,6 +248,13 @@ async function buildWorkbook(data) {
     .sort((a, b) => num(a.when) - num(b.when));
   const transfers = Array.isArray(data.transfers) ? data.transfers : [];
   const pending = Array.isArray(data.pendingExits) ? data.pendingExits : [];
+  // Cadastros de contato (fornecedores/clientes) baixados hoje. Ausente ou
+  // vazio com partiesError = a leitura falhou (regra ainda não publicada,
+  // por exemplo) — a aba sai dizendo isso em vez de fingir lista vazia.
+  const suppliers = (Array.isArray(data.suppliers) ? data.suppliers : [])
+    .slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR'));
+  const customers = (Array.isArray(data.customers) ? data.customers : [])
+    .slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR'));
   const sales = movements.filter(isSale);
   const divergences = data.catchUp ? [] : computeDivergences(stock, movements);
 
@@ -339,6 +352,17 @@ async function buildWorkbook(data) {
     : `Conferência: ${divergences.length} pneu(s) com saldo diferente do último movimento — veja a aba Conferência.`;
   const n = resumo.addRow([note]);
   n.font = { bold: true, color: { argb: divergences.length ? 'FF92400E' : 'FF166534' } };
+
+  // Contatos baixados: o cadastro de fornecedores/clientes é retrato do
+  // momento (inclusive em dia recuperado, como o estoque) — e quando a
+  // leitura falha, o Resumo diz isso na cara em vez de deixar aba vazia.
+  const contactsLine = data.partiesError
+    ? `Contatos NÃO baixados hoje: ${data.partiesError} ` +
+      'publique as regras do banco (firestore.rules: suppliers e customers) e salve de novo — nada se perdeu no sistema, só não veio para esta planilha.'
+    : `Contatos baixados: ${suppliers.length} fornecedor(es) e ${customers.length} cliente(s) cadastrados — abas Fornecedores e Clientes.`;
+  const cl = resumo.addRow([contactsLine]);
+  cl.font = { bold: true, color: { argb: data.partiesError ? 'FF92400E' : 'FF475569' } };
+  if (data.partiesError) cl.fill = WARN_FILL;
 
   // Cabeçalho de uma seção do Resumo: título, uma linha de explicação e a
   // linha de colunas no mesmo estilo escuro da tabela principal.
@@ -519,7 +543,7 @@ async function buildWorkbook(data) {
   //
   // Loja que aparece no dia mas terminou sem nenhum produto também ganha a aba,
   // dizendo isso — um estoque que zerou é informação, não ausência de dado.
-  const usedSheetNames = new Set(['resumo', 'vendas', 'saídas por medida', 'movimentações', 'transferências', 'baixas pendentes', 'conferência']);
+  const usedSheetNames = new Set(['resumo', 'vendas', 'saídas por medida', 'movimentações', 'transferências', 'baixas pendentes', 'conferência', 'fornecedores', 'clientes']);
   const stockCompanies = Array.from(companyNames).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   for (const company of stockCompanies) {
     const items = stock
@@ -705,7 +729,51 @@ async function buildWorkbook(data) {
     }
   );
 
-  return { wb, stats: { sales: sales.length, salesUnits: sum('salesUnits'), salesValue: sum('salesValue'), divergences: divergences.length, pending: pending.length, stock: stock.length, movements: movements.length } };
+  // ── Fornecedores e clientes cadastrados (contatos) ──
+  // O retrato completo do cadastro de contato no fechamento: quem fornece
+  // (para cobrar entrega e cotar) e quem compra (para retornar quando o pneu
+  // chegar). Inativo aparece com a situação — está na planilha para ser
+  // encontrado, não sai dela por estar desligado no sistema.
+  const partyColumns = [
+    { header: 'NOME', key: 'name', width: 30 },
+    { header: 'CPF/CNPJ', key: 'document', width: 18 },
+    { header: 'CONTATO', key: 'contactName', width: 20 },
+    { header: 'TELEFONE / WHATSAPP', key: 'phone', width: 18 },
+    { header: 'E-MAIL', key: 'email', width: 26 },
+    { header: 'ENDEREÇO', key: 'address', width: 32 },
+    { header: 'CIDADE', key: 'city', width: 16 },
+    { header: 'UF', key: 'state', width: 5 },
+    { header: 'LOJA', key: 'company', width: 22 },
+    { header: 'SITUAÇÃO', key: 'active', width: 10 },
+    { header: 'OBSERVAÇÕES', key: 'notes', width: 32 },
+    { header: 'ATUALIZADO EM', key: 'updatedAt', width: 16, fmt: DATETIME }
+  ];
+  const partyRow = (p) => ({
+    name: p.name || '',
+    document: p.document || '',
+    contactName: p.contactName || '',
+    phone: p.phone || '',
+    email: p.email || '',
+    address: p.address || '',
+    city: p.city || '',
+    state: p.state || '',
+    company: p.companyName || '',
+    active: p.active === false ? 'Inativo' : 'Ativo',
+    notes: p.notes || '',
+    updatedAt: excelLocal(p.updatedAt)
+  });
+  addTable(wb, 'Fornecedores', partyColumns, suppliers.map(partyRow), {
+    emptyText: data.partiesError
+      ? `Não foi possível baixar os fornecedores hoje. ${data.partiesError}`
+      : 'Nenhum fornecedor cadastrado nesta loja ainda — cadastre em Cadastros e Ajustes no sistema.'
+  });
+  addTable(wb, 'Clientes', partyColumns, customers.map(partyRow), {
+    emptyText: data.partiesError
+      ? `Não foi possível baixar os clientes hoje. ${data.partiesError}`
+      : 'Nenhum cliente cadastrado nesta loja ainda — cadastre em Cadastros e Ajustes no sistema.'
+  });
+
+  return { wb, stats: { sales: sales.length, salesUnits: sum('salesUnits'), salesValue: sum('salesValue'), divergences: divergences.length, pending: pending.length, stock: stock.length, movements: movements.length, suppliers: suppliers.length, customers: customers.length, partiesError: data.partiesError || '' } };
 }
 
 // Grava a planilha e o JSON do dia. Devolve onde gravou e o resumo para a
@@ -765,7 +833,16 @@ async function writeClosing({ baseFolder, data }) {
         items: data.rawStock || [],
         movements: data.movements || [],
         transfers: data.transfers || [],
-        pendingExits: data.pendingExits || []
+        pendingExits: data.pendingExits || [],
+        // Contatos baixados hoje, no formato do cadastro (utils/parties.ts
+        // na web). A restauração do sistema grava os que vierem e nunca
+        // apaga os que já estão no banco: arquivo sem estas chaves (backup
+        // antigo) simplesmente não mexe nos contatos.
+        suppliers: data.suppliers || [],
+        customers: data.customers || [],
+        // O que NÃO veio hoje, pelo nome da coleção — para ninguém achar
+        // que a lista vazia é "não há nenhum cadastro".
+        faltou: data.faltou || (data.partiesError ? ['suppliers', 'customers'] : [])
       },
       null,
       2
@@ -776,4 +853,57 @@ async function writeClosing({ baseFolder, data }) {
   return { folder: monthFolder, file: finalPath, stats: { ...stats, lockedFallback, fileName: path.basename(finalPath) } };
 }
 
-module.exports = { safeName, safeDay, computeDivergences, buildWorkbook, writeClosing, isSale };
+// ── Backup completo automático ──────────────────────────────────
+//
+// O fechamento do dia guarda o dia; isto guarda o SISTEMA: no mesmo formato
+// do "backup completo" da web (backupVersion 2.2 — `stock`, `companies`,
+// `custom_credentials`, `movements` e as seções extras), para a tela
+// Restaurar do administrador lê-lo sem conversão. Quem monta o objeto é a
+// tela (é lá que está a sessão do Firebase); aqui ele só é conferido e
+// gravado — com o mesmo cuidado de nome seguro do fechamento do dia.
+//
+// Gravação em duas etapas (arquivo temporário + rename): um corte de
+// energia no meio da escrita não deixa um JSON truncado com cara de
+// backup válido na pasta. O rename dentro da mesma pasta é atômico no
+// Windows para este uso, e o temporário é apagado no erro.
+const FULL_BACKUP_SECTIONS = [
+  'stock', 'stock_costs', 'companies', 'custom_credentials', 'movements',
+  'users', 'transfers', 'stock_exits', 'suggestions', 'signature_requests',
+  'suppliers', 'customers'
+];
+
+async function writeFullBackup({ baseFolder, data }) {
+  if (!baseFolder) throw new Error('Pasta de destino não definida.');
+  if (!data || !Array.isArray(data.stock) || !Array.isArray(data.companies) || !Array.isArray(data.custom_credentials)) {
+    throw new Error(
+      'O backup completo veio incompleto do banco (faltou estoque, empresas ou acessos) e não foi gravado. ' +
+      'Nenhum arquivo foi criado — tente de novo; se continuar, saia da conta e entre de novo.'
+    );
+  }
+
+  const day = safeDay(data.day) || safeDay(String(data.exportedAt || '').slice(0, 10)) ||
+    new Date().toISOString().slice(0, 10);
+  const scope = safeName(data.scopeLabel || 'loja');
+  const folder = path.join(baseFolder, 'backup-completo', day.slice(0, 7));
+  fs.mkdirSync(folder, { recursive: true });
+
+  const fileName = safeName(`backup-completo-${scope.replace(/\s+/g, '-').toLowerCase()}-${day}.json`);
+  const filePath = path.join(folder, fileName);
+  const tempPath = path.join(folder, `.${fileName}.tmp-${process.pid}`);
+  try {
+    fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tempPath, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(tempPath); } catch { /* o temporário pode não existir */ }
+    throw err;
+  }
+
+  const counts = {};
+  for (const name of FULL_BACKUP_SECTIONS) {
+    if (Array.isArray(data[name])) counts[name] = data[name].length;
+  }
+  const faltou = (data.conteudo && Array.isArray(data.conteudo.faltou)) ? data.conteudo.faltou : [];
+  return { folder, file: filePath, fileName, counts, faltou };
+}
+
+module.exports = { safeName, safeDay, computeDivergences, buildWorkbook, writeClosing, writeFullBackup, isSale };

@@ -11,6 +11,63 @@ export interface Company {
   createdAt?: any;
 }
 
+// ─────────────────────────────────────────────────────────────────
+// Fornecedor / Cliente cadastrado (Cadastros e Ajustes)
+//
+// Antes o nome do fornecedor (entrada) e do cliente (venda) viviam só soltos
+// no texto da operação — digitado na hora, sem cadastro. Sem cadastro não há
+// como corrigir um nome, completar um telefone ou saber quem é quem daqui a
+// seis meses. O cadastro mora em `suppliers/{id}` ou `customers/{id}`, sempre
+// preso a UMA loja (`companyId`) — cliente de uma filial não aparece na
+// outra. Ver utils/parties.ts e components/PartiesManager.tsx.
+//
+// Inativar NÃO apaga: `active: false` tira da lista e dos autocompletes, mas
+// o documento fica — é ele que prova quem era o fornecedor daquela compra e
+// o cliente daquela venda. Excluir de verdade só o administrador, direto no
+// banco (a tela não oferece excluir).
+// ─────────────────────────────────────────────────────────────────
+export type PartyKind = "FORNECEDOR" | "CLIENTE";
+
+export interface Party {
+  id: string;
+  kind: PartyKind;
+  name: string;              // nome / razão social
+  document?: string;         // CPF/CNPJ formatado; "" = não informado
+  contactName?: string;      // pessoa de contato
+  phone?: string;            // telefone/WhatsApp formatado; "" = não informado
+  email?: string;
+  address?: string;          // rua, número e bairro
+  city?: string;
+  state?: string;            // UF
+  notes?: string;
+  companyId: string;
+  companyName: string;
+  active: boolean;           // false = inativo (some da lista, nunca é apagado)
+  createdByUid?: string;
+  createdByName?: string;
+  createdAt?: any;
+  updatedByUid?: string;
+  updatedByName?: string;
+  updatedAt?: any;
+}
+
+// O que o formulário manda gravar (sem auditoria: o hook carimba).
+export interface PartyInput {
+  kind: PartyKind;
+  name: string;
+  document: string;
+  contactName: string;
+  phone: string;
+  email: string;
+  address: string;
+  city: string;
+  state: string;
+  notes: string;
+  companyId: string;
+  companyName: string;
+  active: boolean;
+}
+
 export interface UserProfile {
   uid: string;
   email: string;

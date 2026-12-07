@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('fechamento', {
   openFolder: () => ipcRenderer.invoke('folder:open'),
   setAutoStart: (enabled) => ipcRenderer.invoke('autostart:set', enabled),
   runNow: () => ipcRenderer.invoke('closing:run-now'),
+  runFullBackup: () => ipcRenderer.invoke('backup:run-now'),
   googleStart: () => ipcRenderer.invoke('auth:google-start'),
   quit: () => ipcRenderer.invoke('app:quit'),
 

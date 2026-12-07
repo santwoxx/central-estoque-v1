@@ -335,6 +335,59 @@ function belongs(data) {
   return String(data.companyName || '').toLowerCase() === String(session.companyName || '').toLowerCase();
 }
 
+// ── Contatos cadastrados (fornecedores e clientes) ──────────────
+//
+// Baixados TODO fechamento, no escopo de quem está logado: o administrador
+// recebe os de todas as lojas; o dono, só os da loja dele (a consulta já
+// nasce com o filtro que a regra exige, e belongs() confere de novo).
+//
+// Falha de leitura NÃO derruba o fechamento — a planilha e o JSON saem com
+// o aviso na cara (faltou/partiesError) em vez de uma lista vazia fingindo
+// que não há nenhum cadastro. A causa típica é a regra do Firestore ainda
+// não publicada com os blocos suppliers/customers.
+async function loadParties() {
+  const out = { suppliers: [], customers: [], faltou: [], error: '' };
+  const load = async (collectionName, kind, list) => {
+    try {
+      const ref = collection(db, collectionName);
+      const q = isGlobal() ? ref : query(ref, where('companyId', '==', session.companyId));
+      const snap = await getDocs(q);
+      snap.forEach((d) => {
+        const data = d.data();
+        if (belongs(data)) list.push({ id: d.id, kind, ...data });
+      });
+    } catch (err) {
+      console.warn(`[contatos] ${collectionName} não lido:`, err && err.code);
+      out.faltou.push(collectionName);
+      out.error = friendlyError(err);
+    }
+  };
+  await load('suppliers', 'FORNECEDOR', out.suppliers);
+  await load('customers', 'CLIENTE', out.customers);
+  return out;
+}
+
+function serializeParty(p) {
+  return {
+    id: p.id,
+    kind: p.kind || (p.companyId ? 'CLIENTE' : ''),
+    name: p.name || '',
+    document: p.document || '',
+    contactName: p.contactName || '',
+    phone: p.phone || '',
+    email: p.email || '',
+    address: p.address || '',
+    city: p.city || '',
+    state: p.state || '',
+    notes: p.notes || '',
+    companyId: p.companyId || '',
+    companyName: p.companyName || '',
+    active: p.active !== false,
+    createdAt: toMillis(p.createdAt),
+    updatedAt: toMillis(p.updatedAt)
+  };
+}
+
 async function loadDay(dayKey) {
   const [y, m, d] = dayKey.split('-').map(Number);
   const start = new Date(y, m - 1, d, 0, 0, 0, 0);
@@ -426,7 +479,11 @@ async function loadDay(dayKey) {
     }
   }
 
-  return { stockDocs, movementDocs, transferDocs, pendingDocs };
+  // CONTATOS — fornecedores e clientes cadastrados, retrato de agora (como
+  // o estoque): no dia recuperado eles são os do momento da recuperação.
+  const parties = await loadParties();
+
+  return { stockDocs, movementDocs, transferDocs, pendingDocs, parties };
 }
 
 // Converte o que veio do banco em dados simples para o processo principal:
@@ -529,14 +586,203 @@ function serialize(dayKey, catchUp, raw) {
       items: items(p.items),
       totalUnits: Number(p.totalUnits) || 0,
       totalAmount: Number(p.totalAmount) || 0
-    }))
+    })),
+
+    suppliers: (raw.parties ? raw.parties.suppliers : []).map(serializeParty),
+    customers: (raw.parties ? raw.parties.customers : []).map(serializeParty),
+    faltou: raw.parties ? raw.parties.faltou : [],
+    partiesError: raw.parties ? raw.parties.error : ''
   };
 }
 
+// ── Backup completo (a cada 7 dias, automático) ─────────────────
+//
+// Espelho do backup completo da WEB (frontend/src/utils/fullBackup.ts,
+// backupVersion 2.2): o arquivo que sair daqui, a tela Restaurar do
+// administrador lê sem conversão. O escopo é o de quem está logado —
+// administrador: tudo; dono da loja: só a loja dele (estoque, movimentos,
+// transferências, baixas, sugestões e contatos dela; credenciais só dos
+// vendedores dela, que é o que a regra do Firestore libera; usuários e
+// pedidos de assinatura ficam de fora e isso fica ESCRITO em
+// `conteudo.detalhes`, não escondido).
+//
+// Seções obrigatórias (stock, companies, custom_credentials): se a leitura
+// falhar, o backup inteiro falha — um arquivo sem estoque não restaura
+// nada e fingir que salvou seria pior. As demais entram em
+// `conteudo.faltou`, como na web, para a pessoa ver o que não veio.
+const FULL_BACKUP_MOVEMENTS_DAYS = 35;
+
+function localDayKey(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+// Timestamp/Date viram número/ISO: o JSON precisa de valor simples, e o
+// Restaurar da web aceita os dois (ele espalha o documento como veio).
+function plainValue(v) {
+  if (v === null || v === undefined) return null;
+  if (typeof v.toMillis === 'function') return v.toMillis();
+  if (v instanceof Date) return v.toISOString();
+  if (Array.isArray(v)) return v.map(plainValue);
+  if (typeof v === 'object') {
+    const out = {};
+    Object.keys(v).forEach((k) => { out[k] = plainValue(v[k]); });
+    return out;
+  }
+  return v;
+}
+
+function plainDocs(snap, filter) {
+  const rows = [];
+  snap.forEach((d) => {
+    const data = plainValue(d.data());
+    if (!filter || filter(data)) rows.push({ id: d.id, ...data });
+  });
+  return rows;
+}
+
+async function loadFullBackup() {
+  const faltou = [];
+  const detalhes = [];
+
+  // Seção opcional que falha volta null (a chave nem entra no arquivo);
+  // obrigatória que falha derruba o backup inteiro com o motivo.
+  const section = async (name, loader, required = false) => {
+    try {
+      return await loader();
+    } catch (err) {
+      console.warn(`[backup completo] ${name} não lido:`, err && err.code);
+      if (required) {
+        throw new Error(`Não consegui ler ${name} para o backup completo: ${friendlyError(err)}`);
+      }
+      faltou.push(name);
+      return null;
+    }
+  };
+
+  const set = (data, name, rows) => { if (rows !== null) data[name] = rows; };
+
+  const data = {
+    backupVersion: '2.2',
+    exportedAt: new Date().toISOString(),
+    day: localDayKey(),
+    scopeLabel: isGlobal() ? 'Todas as empresas' : session.companyName || 'Loja'
+  };
+
+  // Estoque completo, com o custo guardado (stock_costs) devolvido para
+  // dentro do produto — mesmo acerto que o backup da web faz.
+  const stock = await section('stock', async () =>
+    plainDocs(await getDocs(collection(db, 'stock')), belongs), true);
+  const costs = await section('stock_costs', async () =>
+    plainDocs(await getDocs(collection(db, 'stock_costs')), belongs));
+  if (costs) {
+    const savedById = new Map(costs.map((c) => [c.id, Number(c.costPrice) || 0]));
+    data.stock = stock.map((row) => {
+      const saved = savedById.get(row.id) || 0;
+      return Number(row.costPrice) > 0 || saved <= 0 ? row : { ...row, costPrice: saved };
+    });
+    data.stock_costs = costs;
+  } else {
+    data.stock = stock;
+  }
+
+  const companies = await section('companies', async () =>
+    plainDocs(await getDocs(collection(db, 'companies'))), true);
+  data.companies = isGlobal() ? companies : companies.filter((c) => c.id === session.companyId);
+
+  data.custom_credentials = await section('custom_credentials', async () => {
+    if (isGlobal()) return plainDocs(await getDocs(collection(db, 'custom_credentials')));
+    return plainDocs(await getDocs(query(
+      collection(db, 'custom_credentials'),
+      where('role', '==', 'vendedor'),
+      where('companyId', '==', session.companyId)
+    )));
+  }, true);
+
+  const sinceMs = Date.now() - FULL_BACKUP_MOVEMENTS_DAYS * 86400000;
+  const since = Timestamp.fromMillis(sinceMs);
+  set(data, 'movements', await section('movements', async () => {
+    try {
+      const ref = collection(db, 'movements');
+      const q = isGlobal()
+        ? query(ref, where('timestamp', '>=', since))
+        : query(ref, where('companyId', '==', session.companyId), where('timestamp', '>=', since));
+      return plainDocs(await getDocs(q));
+    } catch (err) {
+      if (!isGlobal() && err && err.code === 'failed-precondition') {
+        const rows = plainDocs(await getDocs(query(collection(db, 'movements'), where('companyId', '==', session.companyId))));
+        return rows.filter((m) => toMillis(m.timestamp) >= sinceMs);
+      }
+      throw err;
+    }
+  }));
+
+  if (isGlobal()) {
+    set(data, 'users', await section('users', async () => plainDocs(await getDocs(collection(db, 'users')))));
+    set(data, 'signature_requests', await section('signature_requests', async () =>
+      plainDocs(await getDocs(collection(db, 'signature_requests')))));
+  } else {
+    detalhes.push('arquivos de usuário e pedidos de assinatura do motorista só entram no backup do administrador');
+  }
+
+  set(data, 'transfers', await section('transfers', async () => {
+    const ref = collection(db, 'transfers');
+    if (isGlobal()) return plainDocs(await getDocs(ref));
+    const byId = new Map();
+    for (const field of ['sourceCompanyId', 'destinationCompanyId', 'requestedByCompanyId']) {
+      const snap = await getDocs(query(ref, where(field, '==', session.companyId)));
+      snap.forEach((d) => byId.set(d.id, d));
+    }
+    const snapLike = { forEach: (cb) => byId.forEach((d) => cb(d)) };
+    return plainDocs(snapLike);
+  }));
+
+  set(data, 'stock_exits', await section('stock_exits', async () => {
+    const ref = collection(db, 'stock_exits');
+    return plainDocs(await getDocs(isGlobal() ? ref : query(ref, where('companyId', '==', session.companyId))));
+  }));
+
+  set(data, 'suggestions', await section('suggestions', async () => {
+    const ref = collection(db, 'suggestions');
+    if (isGlobal()) return plainDocs(await getDocs(ref));
+    const byId = new Map();
+    for (const companyId of [session.companyId, 'ALL']) {
+      const snap = await getDocs(query(ref, where('companyId', '==', companyId)));
+      snap.forEach((d) => byId.set(d.id, d));
+    }
+    return plainDocs({ forEach: (cb) => byId.forEach((d) => cb(d)) });
+  }));
+
+  // Contatos: as duas coleções novas entram inteiras no escopo — sem elas o
+  // backup completo perderia exatamente o cadastro que existe para não se
+  // perder. Falha aqui vai para `faltou` com o nome da coleção.
+  const parties = await loadParties();
+  data.suppliers = parties.suppliers.map(serializeParty);
+  data.customers = parties.customers.map(serializeParty);
+  parties.faltou.forEach((name) => { if (!faltou.includes(name)) faltou.push(name); });
+  if (parties.faltou.length) {
+    detalhes.push(`contatos não lidos (${parties.faltou.join(', ')}): ${parties.error}`);
+  }
+  data.conteudo = {
+    movimentos: `últimos ${FULL_BACKUP_MOVEMENTS_DAYS} dias`,
+    fotos: false,
+    faltou,
+    escopo: isGlobal() ? 'todas as empresas' : `loja ${session.companyName || session.companyId}`,
+    exportadoPor: session.displayName,
+    geradoPor: 'Fechamento Central Estoque (backup automático do executável)',
+    detalhes
+  };
+  return data;
+}
+
 // O processo principal pede os dados — às 18h, na recuperação ou no botão.
+// Com purpose:'full-backup', pede o backup completo da semana em vez do dia.
 window.fechamento.onCollect(async (req) => {
   if (!session || !auth.currentUser) return { ok: false, reason: 'login' };
   try {
+    if (req.purpose === 'full-backup') {
+      return { ok: true, data: await loadFullBackup() };
+    }
     const raw = await loadDay(req.day);
     // Dia recuperado sem movimento nenhum (domingo, feriado): não vale arquivo.
     if (req.catchUp && raw.movementDocs.length === 0 && raw.transferDocs.length === 0) {
@@ -556,11 +802,18 @@ async function refreshState() {
   $('autostart').checked = !!state.autostart;
   $('version').textContent = `Versão ${state.version}`;
   renderLastClosed(state.lastClosedDay);
+  renderLastFullBackup(state.lastFullBackupAt);
   renderAutoCard(!!state.autostart, state.closeHour);
 }
 
 function renderLastClosed(day) {
   $('last-closed').textContent = day ? dayLabel(day) : 'ainda nenhum';
+}
+
+function renderLastFullBackup(at) {
+  const el = $('last-full-backup');
+  if (!el) return;
+  el.textContent = at ? new Date(at).toLocaleDateString('pt-BR') : 'ainda nenhum — sai no próximo fechamento';
 }
 
 function renderAutoCard(autostart, hour) {
@@ -570,7 +823,7 @@ function renderAutoCard(autostart, hour) {
     ? `Todo dia às ${hour}h a planilha é salva sozinha`
     : `Às ${hour}h só salva se o programa estiver aberto`;
   $('auto-text').textContent = autostart
-    ? 'Mesmo com esta janela fechada — o programa fica na bandeja, perto do relógio. Se o computador estiver desligado às 18h, o dia é recuperado na próxima vez que ligar.'
+    ? 'Mesmo com esta janela fechada — o programa fica na bandeja, perto do relógio. Se o computador estiver desligado às 18h, o dia é recuperado na próxima vez que ligar. Todo fechamento baixa também os fornecedores e clientes cadastrados, e a cada 7 dias o programa salva ainda o backup completo do sistema (stock, movimentos recentes, acessos e contatos) na pasta backup-completo.'
     : 'Marque "Abrir junto com o Windows" abaixo. Sem isso, se o computador reiniciar, o programa não estará rodando na hora do fechamento.';
 }
 
@@ -603,6 +856,9 @@ async function handleSaveNow() {
           `<b>${escapeHtml(s.fileName)}</b>. Feche o Excel para o próximo salvamento substituir o arquivo do dia.<br>`
         : '') +
       `Fechamento salvo: ${s.sales} venda(s), ${brl(s.salesValue)}` +
+        (s.partiesError
+          ? `<br><b>Atenção:</b> fornecedores/clientes não foram baixados hoje — ${escapeHtml(s.partiesError)} Publique as regras do banco e salve de novo.`
+          : ` · ${s.suppliers || 0} fornecedor(es) e ${s.customers || 0} cliente(s) baixados`) +
         (s.pending ? ` · ${s.pending} baixa(s) esperando aprovação` : '') +
         (s.divergences
           ? `<br><b>Atenção:</b> ${s.divergences} pneu(s) com saldo diferente do histórico — veja a aba Conferência.`
@@ -614,6 +870,38 @@ async function handleSaveNow() {
   } finally {
     btn.disabled = false;
     btn.textContent = 'Salvar o fechamento de hoje agora';
+  }
+}
+
+async function handleFullBackupNow() {
+  const btn = $('btn-full-backup');
+  btn.disabled = true;
+  btn.textContent = 'Lendo o banco e montando o backup completo…';
+  showMessage($('main-msg'), '', '');
+
+  try {
+    const r = await window.fechamento.runFullBackup();
+    if (!r || !r.ok) throw new Error((r && r.error) || 'Não consegui salvar o backup completo.');
+    const c = r.counts || {};
+    const faltou = r.faltou || [];
+    showMessage(
+      $('main-msg'),
+      faltou.length ? 'warn' : 'ok',
+      `<b>Backup completo salvo</b> em <b>${escapeHtml(r.fileName || '')}</b>: ` +
+        `${c.stock || 0} produto(s) · ${c.movements || 0} movimento(s) (35 dias) · ` +
+        `${c.suppliers || 0} fornecedor(es) · ${c.customers || 0} cliente(s) · ` +
+        `${c.companies || 0} empresa(s).` +
+        (faltou.length
+          ? `<br><b>Não veio:</b> ${escapeHtml(faltou.join(', '))} — o arquivo diz o mesmo em conteudo.faltou. Publique as regras do banco se foi fornecedores/clientes.`
+          : '') +
+        `<br>Guarde este arquivo em lugar seguro: ele tem as senhas dos operadores, como o backup completo do sistema.`
+    );
+    renderLastFullBackup(new Date().toISOString());
+  } catch (err) {
+    showMessage($('main-msg'), 'error', friendlyError(err));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Baixar o backup completo agora';
   }
 }
 
@@ -629,6 +917,7 @@ $('btn-other-google').addEventListener('click', async () => {
   handleGoogle();
 });
 $('btn-save').addEventListener('click', handleSaveNow);
+$('btn-full-backup').addEventListener('click', handleFullBackupNow);
 
 $('btn-folder').addEventListener('click', async () => {
   const chosen = await window.fechamento.chooseFolder();
@@ -653,7 +942,10 @@ $('btn-logout').addEventListener('click', async () => {
 
 $('btn-quit').addEventListener('click', () => window.fechamento.quit());
 
-window.fechamento.onState((state) => renderLastClosed(state.lastClosedDay));
+window.fechamento.onState((state) => {
+  renderLastClosed(state.lastClosedDay);
+  if (state.lastFullBackupAt) renderLastFullBackup(state.lastFullBackupAt);
+});
 
 // ── Abertura ─────────────────────────────────────────────────────
 // Espera o Firebase devolver a sessão guardada. Se existir e o perfil no
