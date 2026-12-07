@@ -1,6 +1,13 @@
 import React, { useMemo, useState } from "react";
 import { Company, Suggestion, SuggestionStatus, UserRole } from "../types";
 import { exportToCSV, formatDate, matchesTireSize, suggestionTime } from "../utils";
+import DateRangeFilter from "./DateRangeFilter";
+import {
+  ALL_DATE_RANGE,
+  inDateRange,
+  rangeMillis,
+  type DateRangeValue
+} from "../utils/dateRange";
 import {
   Archive,
   ArchiveRestore,
@@ -70,6 +77,10 @@ export default function Suggestions({
   const [view, setView] = useState<ViewFilter>("ABERTAS");
   const [searchTerm, setSearchTerm] = useState("");
   const [companyFilter, setCompanyFilter] = useState("");
+  // Período em que o cliente procurou (createdAt do recado). Os indicadores
+  // do topo seguem sendo a fila em aberto inteira — este filtro recorta a
+  // lista (e o CSV exportado dela) para conferir uma janela específica.
+  const [dateRange, setDateRange] = useState<DateRangeValue>({ ...ALL_DATE_RANGE });
   const [processingId, setProcessingId] = useState("");
 
   // Desfecho com um recado de volta para o vendedor ("encomendei, chega
@@ -117,7 +128,9 @@ export default function Suggestions({
 
   const visible = useMemo(() => {
     const lower = searchTerm.trim().toLowerCase();
+    const range = rangeMillis(dateRange);
     return sorted.filter(s => {
+      if (!inDateRange(suggestionTime(s), range)) return false;
       if (view === "ABERTAS" && s.status !== "ABERTA") return false;
       if (view === "ATENDIDAS" && s.status !== "ATENDIDA") return false;
       if (view === "ARQUIVADAS" && s.status !== "ARQUIVADA") return false;
@@ -134,7 +147,7 @@ export default function Suggestions({
         (s.note || "").toLowerCase().includes(lower)
       );
     });
-  }, [sorted, view, companyFilter, searchTerm]);
+  }, [sorted, view, companyFilter, searchTerm, dateRange]);
 
   // Quem decide o destino do recado: o admin, ou o dono da loja destinatária (ou qualquer dono se for ALL).
   const canDecide = (s: Suggestion) =>
@@ -292,6 +305,8 @@ export default function Suggestions({
             </button>
           ))}
         </div>
+
+        <DateRangeFilter value={dateRange} onChange={setDateRange} label="Procurado entre" />
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex-1 min-w-[200px] flex items-center gap-2 border border-slate-200 rounded-xl px-3 py-2 focus-within:border-gold-500 focus-within:ring-2 focus-within:ring-gold-500/15 transition-all">

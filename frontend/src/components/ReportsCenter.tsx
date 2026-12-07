@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { collection, getDocs, limit, orderBy, query, where, Timestamp } from "firebase/firestore";
 import { db } from "../firebase";
 import { printReport } from "../utils/printReport";
-import { CalendarDays, Printer, RotateCcw, Store, User, ChevronDown, ChevronUp, Loader2, RefreshCw, Layers } from "lucide-react";
+import { CalendarDays, Printer, RotateCcw, Store, User, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Loader2, RefreshCw, Layers } from "lucide-react";
 import { Company, MovementLog, StockItem, UserProfile, CalculationAssumptions } from "../types";
 import { formatBRL, isLowStock, mapMovementDoc, toMillis } from "../utils";
 import { isCostStaff } from "../utils/privateCosts";
@@ -365,6 +365,14 @@ export default function ReportsCenter({
 
   const toggleCompany = (id: string) => {
     setCompanyIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+  };
+
+  // Navegação rápida entre meses do relatório (‹ › e "este mês"): conferir
+  // mês a mês digitando o mês no seletor era o atrito de todo fechamento.
+  const shiftMonth = (delta: number) => {
+    const { start } = monthRange(month);
+    const next = new Date(start.getFullYear(), start.getMonth() + delta, 1);
+    setMonth(`${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}`);
   };
 
   // ── Linha do relatório: todas, só carga, ou passeio e demais ──
@@ -1332,16 +1340,45 @@ export default function ReportsCenter({
           </div>
 
           {showMonth && (
-            <div className="w-full sm:w-48">
+            <div className="w-full sm:w-56">
               <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5 flex items-center gap-1">
                 <CalendarDays size={11} /> Mês
               </label>
-              <input
-                type="month"
-                value={month}
-                onChange={e => setMonth(e.target.value || currentYearMonth())}
-                className="w-full px-3 py-2 text-xs text-slate-800 bg-white border border-slate-200 rounded-xl outline-none focus:ring-4 focus:ring-gold-500/10 focus:border-gold-500 font-bold"
-              />
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(-1)}
+                  title="Mês anterior"
+                  aria-label="Mês anterior"
+                  className="shrink-0 p-2 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  <ChevronLeft size={14} />
+                </button>
+                <input
+                  type="month"
+                  value={month}
+                  onChange={e => setMonth(e.target.value || currentYearMonth())}
+                  className="flex-1 min-w-0 px-3 py-2 text-xs text-slate-800 bg-white border border-slate-200 rounded-xl outline-none focus:ring-4 focus:ring-gold-500/10 focus:border-gold-500 font-bold"
+                />
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(1)}
+                  title="Mês seguinte"
+                  aria-label="Mês seguinte"
+                  className="shrink-0 p-2 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+              {month !== currentYearMonth() && (
+                <button
+                  type="button"
+                  onClick={() => setMonth(currentYearMonth())}
+                  className="mt-1 text-[10px] font-black uppercase tracking-wider text-gold-700 hover:text-gold-800 cursor-pointer"
+                >
+                  Ir para este mês ({monthLabel(currentYearMonth())})
+                </button>
+              )}
             </div>
           )}
 

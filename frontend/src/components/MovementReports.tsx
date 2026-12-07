@@ -1,6 +1,15 @@
 import { useState, useMemo } from "react";
 import { MovementLog } from "../types";
-import { exportToCSV, formatDate, matchesTireSize } from "../utils";
+import { exportToCSV, formatDate, matchesTireSize, toMillis } from "../utils";
+import DateRangeFilter from "./DateRangeFilter";
+import {
+  ALL_DATE_RANGE,
+  dateRangeLabel,
+  inDateRange,
+  isDateRangeActive,
+  rangeMillis,
+  type DateRangeValue
+} from "../utils/dateRange";
 import {
   Download,
   FileSpreadsheet,
@@ -45,10 +54,15 @@ export default function MovementReports({
 }: MovementReportsProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [typeFilter, setTypeFilter] = useState<string>("ALL");
+  // Período (data do movimento): sem ele, auditar "as saídas da semana
+  // passada" era somar o período inteiro carregado no olho.
+  const [dateRange, setDateRange] = useState<DateRangeValue>({ ...ALL_DATE_RANGE });
 
   // Filtering logs
   const filteredLogs = useMemo(() => {
+    const range = rangeMillis(dateRange);
     return logs.filter(log => {
+      if (!inDateRange(toMillis(log.timestamp), range)) return false;
       const matchesSearch = searchTerm === "" || 
         log.brand.toLowerCase().includes(searchTerm.toLowerCase()) ||
         log.model.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -63,7 +77,7 @@ export default function MovementReports({
 
       return matchesSearch && matchesType;
     });
-  }, [logs, searchTerm, typeFilter]);
+  }, [logs, searchTerm, typeFilter, dateRange]);
 
   // Movement Statistics Calculations
   const stats = useMemo(() => {
@@ -250,6 +264,8 @@ export default function MovementReports({
             </select>
           </div>
 
+          <DateRangeFilter value={dateRange} onChange={setDateRange} label="" />
+
           {isAdmin && (
             <button
               onClick={() => {
@@ -290,9 +306,13 @@ export default function MovementReports({
         {filteredLogs.length === 0 ? (
           <div className="py-12 flex flex-col items-center justify-center text-center text-slate-400">
             <Activity size={44} className="stroke-[1.5px] text-slate-200 mb-2" />
-            <p className="font-bold text-slate-800 text-base">Nenhum registro de movimentação</p>
+            <p className="font-bold text-slate-800 text-base">
+              {isDateRangeActive(dateRange) ? `Nada em ${dateRangeLabel(dateRange)}` : "Nenhum registro de movimentação"}
+            </p>
             <p className="text-xs text-slate-500 mt-1 px-4">
-              Todos os registros e alterações físicas do seu estoque de pneus serão reportados aqui de forma protegida.
+              {isDateRangeActive(dateRange)
+                ? "Nenhum movimento com este período (e estes filtros) na janela carregada. Amplie o período ou limpe o filtro para ver tudo."
+                : "Todos os registros e alterações físicas do seu estoque de pneus serão reportados aqui de forma protegida."}
             </p>
           </div>
         ) : (

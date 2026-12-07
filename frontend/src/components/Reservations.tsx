@@ -12,6 +12,13 @@ import {
   isCustomerReservation
 } from "../types";
 import { effectivePrices, exportToCSV, formatDate, matchesTireSize, toMillis } from "../utils";
+import DateRangeFilter from "./DateRangeFilter";
+import {
+  ALL_DATE_RANGE,
+  inDateRange,
+  rangeMillis,
+  type DateRangeValue
+} from "../utils/dateRange";
 import { useToday } from "../hooks/useToday";
 import {
   AlertTriangle,
@@ -119,6 +126,9 @@ export default function Reservations({
   const [view, setView] = useState<ViewFilter>("ACAO");
   const [searchTerm, setSearchTerm] = useState("");
   const [companyFilter, setCompanyFilter] = useState("");
+  // Período pela abertura da reserva (requestedAt). Começa em "tudo": o que
+  // espera decisão não pode sumir da fila por um filtro que ninguém pediu.
+  const [dateRange, setDateRange] = useState<DateRangeValue>({ ...ALL_DATE_RANGE });
   const [processingId, setProcessingId] = useState("");
 
   // Reserva em confirmação: o rascunho do que vai ser gravado na saída.
@@ -245,9 +255,11 @@ export default function Reservations({
 
   const visible = useMemo(() => {
     const lower = searchTerm.trim().toLowerCase();
+    const range = rangeMillis(dateRange);
     return reservations
       .filter(t => {
         if (!matchesView(t)) return false;
+        if (!inDateRange(toMillis(t.requestedAt) || toMillis(t.updatedAt), range)) return false;
 
         if (companyFilter && t.sourceCompanyId !== companyFilter && t.requestedByCompanyId !== companyFilter) {
           return false;
@@ -274,7 +286,7 @@ export default function Reservations({
           (toMillis(b.updatedAt) || toMillis(b.requestedAt)) - (toMillis(a.updatedAt) || toMillis(a.requestedAt))
         );
       });
-  }, [reservations, view, searchTerm, companyFilter, user]);
+  }, [reservations, view, searchTerm, companyFilter, user, dateRange]);
 
   // ── Indicadores do topo ──────────────────────────────────────────
   const kpis = useMemo(() => {
@@ -599,6 +611,8 @@ export default function Reservations({
             </button>
           ))}
         </div>
+
+        <DateRangeFilter value={dateRange} onChange={setDateRange} label="Reserva entre" />
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex-1 min-w-[200px] flex items-center gap-2 border border-slate-200 rounded-xl px-3 py-2 focus-within:border-gold-500 focus-within:ring-2 focus-within:ring-gold-500/15 transition-all">

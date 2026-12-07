@@ -1,6 +1,12 @@
 import React, { useMemo, useState } from "react";
 import { StockItem, MovementLog, Company } from "../types";
-import { availableQuantity, formatBRL, minStockOf } from "../utils";
+import { availableQuantity, formatBRL, minStockOf, toMillis } from "../utils";
+import DateRangeFilter from "./DateRangeFilter";
+import {
+  dateRangeLabel,
+  rangeMillis,
+  type DateRangeValue
+} from "../utils/dateRange";
 import { TrendingUp, TrendingDown, Package, AlertTriangle, RefreshCw, BarChart2, X } from "lucide-react";
 
 interface DashboardAnalyticsProps {
@@ -16,7 +22,10 @@ interface DashboardAnalyticsProps {
 
 export default function DashboardAnalytics({ items, movements, movementsTruncated, companies, user }: DashboardAnalyticsProps) {
   const [hoveredSegment, setHoveredSegment] = useState<number | null>(null);
-  const [timeRange, setTimeRange] = useState<7 | 15 | 30>(7);
+  // Período do gráfico de fluxo: os botões 7/15/30 dias de sempre, agora com
+  // De/Até personalizado (utils/dateRange.ts). As sugestões de recompra
+  // seguem com a janela fixa de 30 dias — são outra pergunta ("vai acabar?").
+  const [chartRange, setChartRange] = useState<DateRangeValue>({ preset: "7D", from: "", to: "" });
   const [showAllSuggestions, setShowAllSuggestions] = useState(false);
   const [suggestionCompanyFilter, setSuggestionCompanyFilter] = useState<string>("ALL");
 
@@ -145,43 +154,45 @@ export default function DashboardAnalytics({ items, movements, movementsTruncate
   // 2. LINE CHART (Movements Flow)
   // ==========================================
   const lineChartData = useMemo(() => {
-    const days = timeRange;
-    const data: { label: string; entradas: number; saidas: number }[] = [];
-    const dateMap = new Map<string, { in: number; out: number }>();
+    // Janela do gráfico: o período escolhido. "Todo o período" aqui vale os
+    // últimos 30 dias — gráfico sem começo definido não tem eixo.
+    const now = new Date();
+    const todayStart = new Date(now); todayStart.setHours(0, 0, 0, 0);
+    const range = rangeMillis(chartRange, now);
+    const startDay = range.start > 0 ? new Date(range.start) : new Date(todayStart.getTime() - 29 * 86400000);
+    startDay.setHours(0, 0, 0, 0);
+    const endDay = range.end === Infinity ? todayStart : new Date(range.end);
+    endDay.setHours(0, 0, 0, 0);
+    const totalDays = Math.max(1, Math.round((endDay.getTime() - startDay.getTime()) / 86400000) + 1);
+    // Período longo demais para um ponto por dia vira ponto por semana: o
+    // gráfico continua legível e o total do período não muda.
+    const bucketDays = totalDays > 92 ? 7 : 1;
+    const spanCrossesYear = startDay.getFullYear() !== endDay.getFullYear();
+    const labelOf = (d: Date) => {
+      const dd = d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+      return spanCrossesYear ? `${dd}/${String(d.getFullYear()).slice(2)}` : dd;
+    };
 
-    // Initialize list of dates
-    for (let i = days - 1; i >= 0; i--) {
-      const d = new Date();
-      d.setDate(d.getDate() - i);
-      const key = d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
-      dateMap.set(key, { in: 0, out: 0 });
+    const buckets: { startMs: number; label: string; in: number; out: number }[] = [];
+    for (let day = startDay; day.getTime() <= endDay.getTime(); day = new Date(day.getTime() + bucketDays * 86400000)) {
+      buckets.push({ startMs: day.getTime(), label: labelOf(day), in: 0, out: 0 });
     }
 
     filteredMovements.forEach(m => {
-      let mDate = new Date();
-      if (m.timestamp?.seconds) {
-        mDate = new Date(m.timestamp.seconds * 1000);
-      } else if (m.timestamp) {
-        mDate = new Date(m.timestamp);
-      }
-
-      const key = mDate.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
-      if (dateMap.has(key)) {
-        const val = dateMap.get(key)!;
-        if (m.type === "ENTRADA" || m.type === "IMPORTACAO") {
-          val.in += Math.abs(m.quantity);
-        } else if (m.type === "SAIDA") {
-          val.out += Math.abs(m.quantity);
-        }
+      const at = toMillis(m.timestamp);
+      if (!at || at < startDay.getTime() || at > endDay.getTime() + 86399999) return;
+      const dayIndex = Math.floor((new Date(at).setHours(0, 0, 0, 0) - startDay.getTime()) / 86400000);
+      const bucket = buckets[Math.min(buckets.length - 1, Math.floor(dayIndex / bucketDays))];
+      if (!bucket) return;
+      if (m.type === "ENTRADA" || m.type === "IMPORTACAO") {
+        bucket.in += Math.abs(m.quantity);
+      } else if (m.type === "SAIDA") {
+        bucket.out += Math.abs(m.quantity);
       }
     });
 
-    dateMap.forEach((val, label) => {
-      data.push({ label, entradas: val.in, saidas: val.out });
-    });
-
-    return data;
-  }, [filteredMovements, timeRange]);
+    return buckets.map(b => ({ label: b.label, entradas: b.in, saidas: b.out }));
+  }, [filteredMovements, chartRange]);
 
   const maxLineVal = useMemo(() => {
     let max = 10;
@@ -285,26 +296,16 @@ export default function DashboardAnalytics({ items, movements, movementsTruncate
       )}
 
       {/* Time range selection bar */}
-      <div className="flex items-center justify-between bg-white px-5 py-3 rounded-2xl border border-slate-200 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white px-5 py-3 rounded-2xl border border-slate-200 shadow-sm">
         <h3 className="text-sm font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-2">
           <BarChart2 size={16} className="text-gold-600" /> Relatório Analítico de Estoque
         </h3>
-        <div className="flex gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200">
-          {([7, 15, 30] as const).map(days => (
-            <button
-              key={days}
-              type="button"
-              onClick={() => setTimeRange(days)}
-              className={`px-3 py-1 text-[10px] font-black rounded-lg transition-all cursor-pointer ${
-                timeRange === days 
-                  ? "bg-white text-gold-700 shadow-xs border border-slate-200" 
-                  : "text-slate-500 hover:text-slate-700"
-              }`}
-            >
-              {days} DIAS
-            </button>
-          ))}
-        </div>
+        <DateRangeFilter
+          label=""
+          value={chartRange}
+          onChange={setChartRange}
+          presets={["7D", "15D", "30D", "CUSTOM"]}
+        />
       </div>
 
       {/* Main Graphics Row */}
@@ -316,6 +317,9 @@ export default function DashboardAnalytics({ items, movements, movementsTruncate
             <div>
               <span className="text-[10px] text-slate-400 font-extrabold uppercase tracking-widest block">Fluxo de Inventário</span>
               <span className="text-base font-black text-slate-900 mt-0.5 block">Entradas vs Saídas</span>
+              <span className="text-[10px] font-bold text-slate-400 block mt-0.5">
+                {dateRangeLabel(chartRange).toLowerCase()} · {lineChartData.length} ponto(s) no gráfico
+              </span>
             </div>
             <div className="flex gap-3 text-[10px] font-black uppercase">
               <span className="flex items-center gap-1.5 text-emerald-600">

@@ -9,6 +9,13 @@ import {
   canReviewStockExit
 } from "../types";
 import { formatBRL, formatDate, formatRelativeTime, matchesTireSize, toMillis } from "../utils";
+import DateRangeFilter from "./DateRangeFilter";
+import {
+  ALL_DATE_RANGE,
+  inDateRange,
+  rangeMillis,
+  type DateRangeValue
+} from "../utils/dateRange";
 import {
   AlertTriangle,
   Ban,
@@ -128,6 +135,10 @@ export default function ExitApprovals({
 }: ExitApprovalsProps) {
   const [view, setView] = useState<ViewFilter>("PENDENTES");
   const [searchTerm, setSearchTerm] = useState("");
+  // Período pela data em que o pedido foi ABERTO. Começa em "tudo" de
+  // propósito: pedido pendente velho continua na fila até ser decidido —
+  // o filtro é opt-in de quem está conferindo uma janela específica.
+  const [dateRange, setDateRange] = useState<DateRangeValue>({ ...ALL_DATE_RANGE });
   // Loja escolhida na fila. Quem administra mais de uma recebe os pedidos das
   // quatro na mesma lista, e a pergunta de quem está decidindo quase sempre é
   // sobre UMA loja: "o que a SAJ está pedindo agora". Sem isto, só dava para
@@ -218,7 +229,9 @@ export default function ExitApprovals({
 
   const visible = useMemo(() => {
     const lower = searchTerm.trim().toLowerCase();
+    const range = rangeMillis(dateRange);
     return exits.filter(e => {
+      if (!inDateRange(toMillis(e.requestedAt), range)) return false;
       if (companyFilter && e.companyId !== companyFilter) return false;
       if (view === "PENDENTES" && e.status !== "PENDENTE") return false;
       if (view === "MEUS" && e.requestedByUid !== user.uid) return false;
@@ -246,7 +259,7 @@ export default function ExitApprovals({
           matchesTireSize(i.size, lower)
       );
     });
-  }, [exits, view, searchTerm, user.uid, companyFilter]);
+  }, [exits, view, searchTerm, user.uid, companyFilter, dateRange]);
 
   const runApprove = async (exit: StockExitRequest) => {
     setBusyId(exit.id);
@@ -413,6 +426,8 @@ export default function ExitApprovals({
             </select>
           )}
         </div>
+
+        <DateRangeFilter value={dateRange} onChange={setDateRange} label="Pedido entre" />
 
         <div className="flex items-center gap-2 border border-slate-200 rounded-xl px-3 py-2 focus-within:border-gold-500 focus-within:ring-2 focus-within:ring-gold-500/15 transition-all">
           <Search size={14} className="text-slate-400 shrink-0" />

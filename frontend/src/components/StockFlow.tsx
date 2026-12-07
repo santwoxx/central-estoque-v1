@@ -17,6 +17,8 @@ import ProductLineTabs, { usePersistentLineFilter } from "./ProductLineTabs";
 import { TireSpecBadges } from "./TireSpec";
 import { countByLine, productLineOf, type LineFilter } from "../utils/productLine";
 import StoreChip from "./StoreChip";
+import DateRangeFilter from "./DateRangeFilter";
+import { inDateRange, rangeMillis, type DateRangeValue } from "../utils/dateRange";
 import {
   PackagePlus,
   PackageMinus,
@@ -172,7 +174,9 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
   const [syncCleared, setSyncCleared] = useState(false);
   const [histSearch, setHistSearch] = useState("");
   const [histType, setHistType] = useState<"ALL" | StockFlowType>("ALL");
-  const [histPeriod, setHistPeriod] = useState<"TODAY" | "7D" | "30D" | "ALL">("7D");
+  // Período do histórico: presets + De/Até (utils/dateRange.ts, o mesmo das
+  // outras telas). Começa nos últimos 7 dias, como sempre foi nesta tela.
+  const [histRange, setHistRange] = useState<DateRangeValue>({ preset: "7D", from: "", to: "" });
   // Loja escolhida no histórico. Só existe para quem enxerga mais de uma: o
   // administrador carrega o movimento de TODAS as lojas, e sem este filtro a
   // lista vinha com as quatro embaralhadas — dava para ler tudo, menos "o que
@@ -665,20 +669,12 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
 
   const filteredOperations = useMemo(() => {
     const term = histSearch.trim().toLowerCase();
-    const now = Date.now();
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
-
-    const periodStart =
-      histPeriod === "TODAY" ? startOfToday.getTime()
-      : histPeriod === "7D" ? now - 7 * 24 * 60 * 60 * 1000
-      : histPeriod === "30D" ? now - 30 * 24 * 60 * 60 * 1000
-      : 0;
+    const range = rangeMillis(histRange);
 
     return operations.filter(op => {
       if (histType !== "ALL" && op.type !== histType) return false;
       if (histCompany && op.companyId !== histCompany) return false;
-      if (op.timestamp < periodStart) return false;
+      if (!inDateRange(op.timestamp, range)) return false;
       if (!term) return true;
       return (
         op.operationId.toLowerCase().includes(term) ||
@@ -698,7 +694,7 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
         )
       );
     });
-  }, [operations, histSearch, histType, histPeriod, histCompany]);
+  }, [operations, histSearch, histType, histRange, histCompany]);
 
   // KPIs do dia: sempre "hoje", independente do período, do tipo e da busca do
   // histórico — esses filtros escolhem QUAIS LINHAS ver. O filtro de loja é de
@@ -1288,17 +1284,13 @@ export default function StockFlow({ stock, movements, movementsTruncated, onLoad
               ))}
             </div>
 
-            {/* Filtro de período */}
-            <select
-              value={histPeriod}
-              onChange={e => setHistPeriod(e.target.value as any)}
-              className="bg-white border border-slate-200 rounded-xl px-2.5 py-2 focus:outline-none focus:ring-2 focus:ring-gold-500/20 focus:border-gold-500 text-slate-900 font-bold text-[11px] cursor-pointer"
-            >
-              <option value="TODAY">Hoje</option>
-              <option value="7D">Últimos 7 dias</option>
-              <option value="30D">Últimos 30 dias</option>
-              <option value="ALL">Todo o período</option>
-            </select>
+            {/* Filtro de período: presets + De/Até, o mesmo das outras telas */}
+            <DateRangeFilter
+              label=""
+              value={histRange}
+              onChange={setHistRange}
+              presets={["ALL", "TODAY", "7D", "30D", "90D", "CUSTOM"]}
+            />
 
             {movementsTruncated && onLoadMore && (
               <button

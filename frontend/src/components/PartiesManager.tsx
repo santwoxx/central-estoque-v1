@@ -29,6 +29,14 @@ import {
   validatePartyInput
 } from "../utils/parties";
 import StoreChip from "./StoreChip";
+import DateRangeFilter from "./DateRangeFilter";
+import { toMillis } from "../utils";
+import {
+  ALL_DATE_RANGE,
+  inDateRange,
+  rangeMillis,
+  type DateRangeValue
+} from "../utils/dateRange";
 
 // ─────────────────────────────────────────────────────────────────
 // Cadastro de fornecedores e clientes — a sub-tela de Cadastros e Ajustes.
@@ -109,6 +117,9 @@ export default function PartiesManager({
   const [search, setSearch] = useState("");
   const [showInactive, setShowInactive] = useState(false);
   const [companyFilter, setCompanyFilter] = useState(ownCompanyId);
+  // Período pela última atualização do cadastro — para achar "o que mudou
+  // esta semana" sem varrer a lista inteira.
+  const [dateRange, setDateRange] = useState<DateRangeValue>({ ...ALL_DATE_RANGE });
 
   const [form, setForm] = useState<PartyInput>(() => emptyForm("FORNECEDOR", ownCompanyId, user.companyName || ""));
   const [editing, setEditing] = useState<Party | null>(null);
@@ -132,7 +143,9 @@ export default function PartiesManager({
   const visible = useMemo(() => {
     const term = partyNameKey(search);
     const digits = onlyDigits(search);
+    const range = rangeMillis(dateRange);
     return byKind(kind).filter(p => {
+      if (!inDateRange(toMillis(p.updatedAt) || toMillis(p.createdAt), range)) return false;
       if (isAdmin && companyFilter && p.companyId !== companyFilter) return false;
       if (!showInactive && p.active === false) return false;
       if (!term && !digits) return true;
@@ -145,7 +158,7 @@ export default function PartiesManager({
       );
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, suppliers, customers, search, showInactive, companyFilter, isAdmin]);
+  }, [kind, suppliers, customers, search, showInactive, companyFilter, isAdmin, dateRange]);
 
   // Nomes do histórico (fornecedor escrito no cadastro da compra) que ainda
   // não viraram cadastro na loja filtrada. Cadastrar a partir daqui é o
@@ -367,6 +380,7 @@ export default function PartiesManager({
             Novo {partyKindLabel(kind).toLowerCase()}
           </button>
         </div>
+        <DateRangeFilter value={dateRange} onChange={setDateRange} label="Atualizado entre" />
         <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold text-slate-600">
           <label className="inline-flex items-center gap-1.5 cursor-pointer">
             <input
