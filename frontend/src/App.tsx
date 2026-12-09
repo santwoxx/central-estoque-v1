@@ -5755,6 +5755,7 @@ export default function App() {
             <PublicStock
               user={user}
               lineScope={lineScope}
+              movements={visibleMovements}
               onCreateTransfer={handleCreateTransfer}
               onCreateSuggestion={handleCreateSuggestion}
             />
@@ -5771,7 +5772,8 @@ export default function App() {
               )}
               <UnifiedStock
                 items={visibleStock}
-                user={user} 
+                movements={visibleMovements}
+                user={user}
                 companies={companies}
                 onUpdateItem={handleUpdateItem} 
                 onAddItem={handleAddItem} 
@@ -5795,6 +5797,7 @@ export default function App() {
               )}
               <StockTable
                 items={ownScopedStock}
+                allItems={visibleStock}
                 movements={visibleMovements}
                 movementsTruncated={movementsTruncated}
                 isAdmin={user.role === "admin"}

@@ -50,11 +50,18 @@ import {
   Loader2,
   Camera,
   Check,
-  Lock
+  Lock,
+  Info
 } from "lucide-react";
+import TireDetail from "./TireDetail";
+import { isCostStaff } from "../utils/privateCosts";
 
 interface StockTableProps {
   items: StockItem[];
+  // O estoque de TODAS as lojas que a pessoa enxerga (a lista acima é só a da
+  // loja dela, para o dono). Só a ficha do pneu usa: mostra o mesmo pneu nas
+  // outras lojas. Ausente = só a lista acima.
+  allItems?: StockItem[];
   // Movimentos já carregados na tela (mesma janela de Entradas e Saídas):
   // a tela Avarias e Garantias lê o lançamento deles daqui, sem nova busca.
   movements?: MovementLog[];
@@ -439,6 +446,7 @@ function ErpSyncDoneModal({ result, onClose }: { result: ErpSyncResult; onClose:
 
 export default function StockTable({
   items,
+  allItems,
   movements = [],
   movementsTruncated = false,
   isAdmin, 
@@ -548,7 +556,12 @@ export default function StockTable({
   // Janela de fotos aberta. Guarda o ID e não o objeto: o documento da lista
   // é atualizado em tempo real, e a janela tem que enxergar a versão de agora.
   const [photoItemId, setPhotoItemId] = useState<string | null>(null);
-  const photoItem = photoItemId ? items.find(i => i.id === photoItemId) || null : null;
+  // A ficha do pneu pode abrir as fotos do mesmo pneu em OUTRA loja (só ver).
+  const photoItem = photoItemId
+    ? items.find(i => i.id === photoItemId) || (allItems || []).find(i => i.id === photoItemId) || null
+    : null;
+  // Ficha do pneu aberta: o documento clicado (procurado a cada render).
+  const [detailId, setDetailId] = useState<string | null>(null);
   // A ficha aberta na versão de agora: a contagem de fotos muda com a ficha
   // aberta, porque a janela de fotos grava na hora.
   const liveEditingItem = editingItem ? items.find(i => i.id === editingItem.id) || editingItem : null;
@@ -2435,6 +2448,15 @@ export default function StockTable({
                           <td className="py-2 px-2 text-center align-middle">
                             <div className="flex items-center justify-center gap-1.5">
                               <button
+                                type="button"
+                                data-open-detail={item.id}
+                                onClick={() => setDetailId(item.id)}
+                                className="p-1.5 text-gold-700 hover:bg-gold-50 rounded transition-colors border border-transparent hover:border-gold-200 cursor-pointer"
+                                title="Ver a ficha completa deste pneu"
+                              >
+                                <Info size={13} className="stroke-[2.5px]" />
+                              </button>
+                              <button
                                 onClick={() => handleOpenCheckout(item)}
                                 className="p-1.5 text-red-550 hover:bg-red-50 rounded transition-colors border border-transparent hover:border-red-200 cursor-pointer"
                                 title="Registrar saída deste pneu (Baixa)"
@@ -2637,7 +2659,15 @@ export default function StockTable({
                     </div>
 
                     {/* Additional standard actions for edit/delete */}
-                    <div className="flex justify-end gap-2 pt-1 border-t border-slate-50">
+                    <div className="flex flex-wrap justify-end gap-2 pt-1 border-t border-slate-50">
+                      <button
+                        type="button"
+                        data-open-detail={item.id}
+                        onClick={() => setDetailId(item.id)}
+                        className="py-1 px-3 text-[10px] font-bold text-gold-800 bg-gold-50 hover:bg-gold-100 rounded border border-gold-200 transition-colors flex items-center gap-1 cursor-pointer"
+                      >
+                        <Info size={10} /> Ver ficha
+                      </button>
                       <button
                         onClick={() => handleOpenCheckout(item)}
                         className="py-1 px-3 text-[10px] font-bold text-red-650 bg-red-50 hover:bg-red-100 rounded border border-red-150 transition-colors flex items-center gap-1 cursor-pointer"
@@ -3961,6 +3991,26 @@ export default function StockTable({
           </div>
         </div>
       )}
+
+      {/* Ficha do pneu: o clicado e o mesmo pneu (mesmo código) nas outras
+          lojas. Custo e dados da compra só para admin e dono. */}
+      {detailId && (() => {
+        const clicked = items.find(i => i.id === detailId) || (allItems || []).find(i => i.id === detailId);
+        if (!clicked) return null;
+        const sameTire = (allItems || items).filter(i => i.id !== clicked.id && !!clicked.sku && i.sku === clicked.sku);
+        return (
+          <TireDetail
+            docs={[clicked, ...sameTire]}
+            focusDocId={clicked.id}
+            companies={companies}
+            viewer={user}
+            showCost={isCostStaff(user)}
+            movements={movements}
+            onClose={() => setDetailId(null)}
+            onOpenPhotos={(doc) => { setDetailId(null); setPhotoItemId(doc.id); }}
+          />
+        );
+      })()}
 
       {/* Fotos do pneu — por cima de tudo, inclusive da ficha do produto. */}
       {photoItem && (

@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from "react";
 import { collection, onSnapshot, query, where } from "firebase/firestore";
 import { db } from "../firebase";
-import { StockItem, Company, Suggestion, CLIENTE_COMPANY_ID } from "../types";
-import { Search, Loader2, CircleDashed, Package, Store, ShoppingBag, Send, X, Lock, Lightbulb, Check, Archive, Tag } from "lucide-react";
+import { StockItem, Company, Suggestion, CLIENTE_COMPANY_ID, MovementLog } from "../types";
+import TireDetail from "./TireDetail";
+import { Search, Loader2, CircleDashed, Package, Store, ShoppingBag, Send, X, Lock, Lightbulb, Check, Archive, Tag, Info } from "lucide-react";
 import { availableQuantity, effectivePrices, formatDate, mapStockDoc, mapSuggestionDoc, matchesTireSize, promoUntilLabel, reservedQuantityOf, suggestionTime, tireSizeSortKey } from "../utils";
 import { useToday } from "../hooks/useToday";
 import InstallCatalog from "./InstallCatalog";
@@ -54,6 +55,9 @@ interface PublicStockProps {
   user?: { uid: string; displayName: string; role: string; companyId?: string; companyName?: string };
   // Linha de atuação de quem está logado (utils/lineScope.ts). "" = todas.
   lineScope?: LineScope;
+  // Movimentos já carregados no App: as "últimas movimentações" da ficha do
+  // pneu (só para quem está logado). Ausente na rota pública.
+  movements?: MovementLog[];
   onCreateTransfer?: (data: any) => Promise<void>;
   // Recado de compra para o dono da loja: o pneu que o cliente pediu e o
   // catálogo não tem. Ausente na rota pública, pela mesma razão do de cima.
@@ -70,7 +74,7 @@ interface PublicStockProps {
   }) => Promise<void>;
 }
 
-export default function PublicStock({ user, lineScope = "", onCreateTransfer, onCreateSuggestion }: PublicStockProps = {}) {
+export default function PublicStock({ user, lineScope = "", movements = [], onCreateTransfer, onCreateSuggestion }: PublicStockProps = {}) {
   const [stock, setStock] = useState<StockItem[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [loading, setLoading] = useState(true);
@@ -78,6 +82,8 @@ export default function PublicStock({ user, lineScope = "", onCreateTransfer, on
   // loja, em Cadastros e Ajustes ou no Estoque Unificado.
   const [photoItemId, setPhotoItemId] = useState<string | null>(null);
   const photoItem = photoItemId ? stock.find(i => i.id === photoItemId) || null : null;
+  // Ficha do pneu aberta (pelo código: o mesmo pneu em todas as lojas).
+  const [detailSku, setDetailSku] = useState<string | null>(null);
 
   // Aba de linha (Passeio, Carga...). O cliente de frota abre o link e vai
   // direto para Carga; a escolha fica guardada no aparelho dele.
@@ -1020,8 +1026,18 @@ export default function PublicStock({ user, lineScope = "", onCreateTransfer, on
                       Sem foto, o cartão fica como sempre foi — nada de espaço
                       reservado para uma imagem que não existe. */}
                   <div className="flex items-start gap-3">
-                    <div className="min-w-0 flex-1">
-                      <h3 className="text-xl font-black text-slate-900 tracking-tight leading-none">
+                    {/* Medida e nome abrem a FICHA DO PNEU (fotos grandes,
+                        descrição, ficha técnica, preço e saldo por loja). */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      data-open-detail={item.sku}
+                      onClick={() => setDetailSku(item.sku)}
+                      onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setDetailSku(item.sku); } }}
+                      title="Ver a ficha completa deste pneu"
+                      className="group min-w-0 flex-1 cursor-pointer rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
+                    >
+                      <h3 className="text-xl font-black text-slate-900 tracking-tight leading-none group-hover:text-gold-700 transition-colors">
                         {item.size}
                       </h3>
 
@@ -1041,6 +1057,9 @@ export default function PublicStock({ user, lineScope = "", onCreateTransfer, on
                           está logado (vendedor, dono) — a consulta pública não
                           mostra a idade do lote ao cliente final. */}
                       {itemDocOf(item) && <TireSpecBadges item={itemDocOf(item)!} showDot={!!user} className="mt-1.5" />}
+                      <span className="mt-1.5 inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-gold-700 group-hover:underline">
+                        <Info size={11} /> Ver ficha completa
+                      </span>
                     </div>
                     {photoDoc && (
                       <ProductPhotoThumb
@@ -1714,6 +1733,26 @@ export default function PublicStock({ user, lineScope = "", onCreateTransfer, on
       )}
 
       {photoItem && <ProductPhotosModal item={photoItem} onClose={() => setPhotoItemId(null)} />}
+
+      {/* Ficha do pneu: tudo de um pneu numa janela só. Aqui é catálogo de
+          venda — o custo fica nas telas internas (Estoque Unificado e
+          Cadastros), onde ele chega pelo lugar protegido. */}
+      {detailSku && (() => {
+        const detailItem = consolidatedItems.find(i => i.sku === detailSku);
+        if (!detailItem) return null;
+        return (
+          <TireDetail
+            docs={Object.values(detailItem.docs)}
+            // Logado: a ficha parte da loja de quem vê; na consulta, da mais barata.
+            focusDocId={(user?.companyId && detailItem.docs[user.companyId]?.id) || detailItem.cheapestDoc?.id}
+            companies={companies}
+            viewer={user || null}
+            showCost={false}
+            movements={user ? movements : []}
+            onClose={() => setDetailSku(null)}
+          />
+        );
+      })()}
 
     </div>
   );

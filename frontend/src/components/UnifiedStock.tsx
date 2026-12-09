@@ -1,9 +1,11 @@
 import React, { useState, useMemo, useDeferredValue } from "react";
-import { StockItem, Company, StockFlowType, StockFlowPayload, StockFlowResult } from "../types";
+import { StockItem, Company, StockFlowType, StockFlowPayload, StockFlowResult, MovementLog } from "../types";
 import {
   Search, Plus, Minus, Building2, X, Loader2, Share2, Check, Printer, Image as ImageIcon,
-  PackagePlus, PackageMinus, AlertTriangle, CheckCircle2, ArrowRight, ArrowRightLeft, Lock, Tag
+  PackagePlus, PackageMinus, AlertTriangle, CheckCircle2, ArrowRight, ArrowRightLeft, Lock, Tag, Info
 } from "lucide-react";
+import TireDetail from "./TireDetail";
+import { isCostStaff } from "../utils/privateCosts";
 import { activePromo, availableQuantity, compareTireSize, compareTireSizeDesc, formatBRL, isLowStock, matchesTireSize, parsePriceInput, promoUntilLabel, QUICK_QTY, reservedQuantityOf, saleCashPrice, STOCK_FLOW_REASONS, toMillis } from "../utils";
 import { useToday } from "../hooks/useToday";
 import PrintableReport, { PrintableReportMeta } from "./PrintableReport";
@@ -35,6 +37,8 @@ interface UnifiedStockProps {
   // (undefined) para quem nao pode movimentar estoque: sem ela os botoes de
   // entrada/saida nem chegam a ser renderizados.
   onRegisterFlow?: (payload: StockFlowPayload) => Promise<StockFlowResult>;
+  // Movimentos já carregados no App: as "últimas movimentações" da ficha do pneu.
+  movements?: MovementLog[];
 }
 
 interface ConsolidatedItem {
@@ -59,7 +63,7 @@ interface ConsolidatedItem {
   priceVaries: boolean;
 }
 
-export default function UnifiedStock({ items, user, companies: companiesProp, onUpdateItem, onAddItem, onAddCompany, onRegisterFlow }: UnifiedStockProps) {
+export default function UnifiedStock({ items, user, companies: companiesProp, onUpdateItem, onAddItem, onAddCompany, onRegisterFlow, movements = [] }: UnifiedStockProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const deferredSearchTerm = useDeferredValue(searchTerm);
   const [editingCell, setEditingCell] = useState<{ sku: string; field: string } | null>(null);
@@ -348,6 +352,9 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
   // procura o documento a cada render, para enxergar a versão de agora.
   const [photoItemId, setPhotoItemId] = useState<string | null>(null);
   const photoItem = photoItemId ? items.find(i => i.id === photoItemId) || null : null;
+  // Ficha do pneu aberta (pelo código; procura a linha a cada render, para
+  // mostrar o saldo e o preço de agora).
+  const [detailSku, setDetailSku] = useState<string | null>(null);
   const rowPhotoOf = (item: ConsolidatedItem) => {
     const primary: StockItem | undefined = item.docs[item.priceCompanyId];
     const doc =
@@ -1583,6 +1590,17 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
                         </span>
                         {/* Ficha do pneu: posição, lonas, câmara e DOT */}
                         {rowDocOf(item) && <TireSpecBadges item={rowDocOf(item)!} className="mt-1" />}
+                        {/* As células editam ao clicar (é planilha): a ficha
+                            completa tem botão próprio. */}
+                        <button
+                          type="button"
+                          data-open-detail={item.sku}
+                          onClick={(e) => { e.stopPropagation(); setDetailSku(item.sku); }}
+                          title="Ver a ficha completa deste pneu: fotos, descrição, ficha técnica, preço e saldo em cada loja"
+                          className="mt-1 ml-1 inline-flex items-center gap-1 rounded-md border border-gold-300/60 bg-gold-50 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-gold-800 hover:bg-gold-100 cursor-pointer"
+                        >
+                          <Info size={10} /> Ver ficha
+                        </button>
                       </div>
                     </div>
                   </td>
@@ -1910,6 +1928,14 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
                       </span>
                     </h4>
                     {rowDocOf(item) && <TireSpecBadges item={rowDocOf(item)!} />}
+                    <button
+                      type="button"
+                      data-open-detail={item.sku}
+                      onClick={(e) => { e.stopPropagation(); setDetailSku(item.sku); }}
+                      className="mt-1 inline-flex items-center gap-1 rounded-lg border border-gold-300/60 bg-gold-50 px-2 py-1 text-[10px] font-black uppercase tracking-wider text-gold-800 active:bg-gold-100 cursor-pointer"
+                    >
+                      <Info size={11} /> Ver ficha completa
+                    </button>
                   </div>
                 </div>
               </div>
@@ -3006,6 +3032,27 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
       {photoItem && (
         <ProductPhotosModal item={photoItem} user={user} onClose={() => setPhotoItemId(null)} />
       )}
+
+      {/* Ficha do pneu. Custo e margem só para admin e dono (o vendedor abre
+          esta planilha, e custo não é assunto dele). */}
+      {detailSku && (() => {
+        const detailItem = consolidatedItems.find(i => i.sku === detailSku);
+        if (!detailItem) return null;
+        const docs = Object.values(detailItem.docs).filter((d): d is StockItem => !!d);
+        if (docs.length === 0) return null;
+        return (
+          <TireDetail
+            docs={docs}
+            focusDocId={detailItem.docs[detailItem.priceCompanyId]?.id}
+            companies={companies}
+            viewer={user}
+            showCost={isCostStaff(user)}
+            movements={movements}
+            onClose={() => setDetailSku(null)}
+            onOpenPhotos={(doc) => { setDetailSku(null); setPhotoItemId(doc.id); }}
+          />
+        );
+      })()}
     </div>
   );
 }

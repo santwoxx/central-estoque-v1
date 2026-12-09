@@ -193,6 +193,12 @@ export default function HowToUse() {
                   <strong className="text-slate-900">Edição Cadastral (SKU, Marca, Medida):</strong> Você também pode clicar nos campos de texto como Código (SKU), Medida, Marca e Modelo. Ao alterar o cadastro de um produto, o sistema atualiza em tempo real as informações correspondentes em todas as filiais de forma unificada.
                 </li>
                 <li>
+                  <strong className="text-slate-900">Ficha do pneu:</strong> o botão <strong>"Ver ficha"</strong> de cada pneu (aqui e em Cadastros e Ajustes) e o
+                  nome do pneu no catálogo abrem tudo dele numa janela só: fotos grandes, descrição, ficha técnica, DOT de cada loja, preço e
+                  saldo em cada loja que tem o pneu e as últimas movimentações. Custo, margem, nota e fornecedor só aparecem para o
+                  administrador e os donos; o catálogo público mostra só fotos, descrição, ficha, preço e disponibilidade.
+                </li>
+                <li>
                   <strong className="text-slate-900">Exportação em Planilha:</strong> O botão "Exportar CSV" gera um arquivo Excel instantaneamente com todas as colunas visíveis da busca atual.
                 </li>
                 <li>
