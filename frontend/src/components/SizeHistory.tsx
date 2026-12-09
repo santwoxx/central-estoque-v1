@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { collection, getDocs, limit, orderBy, query, where, Timestamp } from "firebase/firestore";
 import { db } from "../firebase";
 import { MovementLog, StockItem, Company, UserRole } from "../types";
+import { LINE_SCOPES, type LineScope } from "../utils/lineScope";
 import {
   compareTireSize,
   formatBRL,
@@ -54,10 +55,17 @@ import {
 const FETCH_LIMIT = 4000;
 
 interface SizeHistoryProps {
-  // Saldo atual, para o cruzamento "quanto saiu x quanto ainda tem".
+  // Saldo atual, para o cruzamento "quanto saiu x quanto ainda tem". Já chega
+  // filtrado pela linha de quem vê.
   stock: StockItem[];
   companies: Company[];
   user: { uid: string; email: string; displayName: string; role: UserRole; companyId?: string; companyName?: string };
+  // Linha de atuação de quem vê (ex.: "Só Carga"). A busca no banco traz a
+  // loja inteira; sem este corte, quem é só da carga via a saída do passeio.
+  lineScope?: LineScope;
+  // O movimento está na linha de quem vê? Mesma regra do App (pelo produto, e
+  // sem ele pela medida do movimento).
+  movementInScope?: (m: MovementLog) => boolean;
 }
 
 type PeriodPreset = "THIS_MONTH" | "LAST_MONTH" | "L3M" | "L6M" | "L12M" | "THIS_YEAR" | "CUSTOM";
@@ -113,7 +121,7 @@ interface SizeRow {
   lastExit: number;
 }
 
-export default function SizeHistory({ stock, companies, user }: SizeHistoryProps) {
+export default function SizeHistory({ stock, companies, user, lineScope = "", movementInScope }: SizeHistoryProps) {
   const isAdmin = user.role === "admin";
   // Quem não é admin lê apenas a própria loja — é o que as regras do Firestore
   // permitem, então pedir mais devolveria permission-denied em vez de dados.
@@ -260,7 +268,12 @@ export default function SizeHistory({ stock, companies, user }: SizeHistoryProps
     [exitScope]
   );
 
-  const exits = useMemo(() => movements.filter(isExit), [movements, isExit]);
+  // Só as saídas da linha de quem vê: medidas, marcas, motivos e lojas dos
+  // filtros saem daqui, então nada da outra linha aparece em lugar nenhum.
+  const exits = useMemo(
+    () => movements.filter(m => isExit(m) && (!lineScope || !movementInScope || movementInScope(m))),
+    [movements, isExit, lineScope, movementInScope]
+  );
 
   // Universo já filtrado por empresa/marca/motivo — mas AINDA NÃO por medida.
   // A medida é o eixo do relatório: se ela cortasse aqui, o ranking teria uma
@@ -533,6 +546,11 @@ export default function SizeHistory({ stock, companies, user }: SizeHistoryProps
     <div className="space-y-4">
       {/* ── Período ──────────────────────────────────────────────── */}
       <div className="bg-white rounded-2xl border border-slate-200/70 shadow-[0_4px_20px_rgba(0,0,0,0.015)] p-4 space-y-3">
+        {lineScope && (
+          <p data-size-line className="text-[10px] font-bold text-slate-500">
+            Mostrando só a sua linha: <span className="font-black text-slate-800">{LINE_SCOPES.find(s => s.value === lineScope)?.label}</span>.
+          </p>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-[10px] font-black text-slate-500 uppercase tracking-wider mr-1">
             <CalendarRange size={13} className="text-gold-600" /> Período

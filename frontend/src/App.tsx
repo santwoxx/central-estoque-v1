@@ -490,6 +490,14 @@ export default function App() {
     () => (lineScope ? movements.filter(m => refInScope(m.stockItemId, m)) : movements),
     [movements, lineScope, stockById]
   );
+  // A mesma regra para as telas que buscam movimentos por conta própria no
+  // banco (Histórico por medida). Estável entre renderizações: só muda quando
+  // a linha ou o estoque mudam.
+  const movementInScope = useMemo(
+    () => (m: MovementLog) =>
+      !lineScope || inLineScope((m.stockItemId && stockById.get(m.stockItemId)) || m, lineScope),
+    [lineScope, stockById]
+  );
 
   // Inter-company Transfer Orders State (raw per-query arrays, merged below)
   const [transfersAsSource, setTransfersAsSource] = useState<TransferOrder[]>([]);
@@ -5829,7 +5837,13 @@ export default function App() {
           )}
 
           {activeTab === "size-history" && user.role !== "vendedor" && (
-            <SizeHistory stock={visibleStock} companies={companies} user={user} />
+            <SizeHistory
+              stock={visibleStock}
+              companies={companies}
+              user={user}
+              lineScope={lineScope}
+              movementInScope={movementInScope}
+            />
           )}
 
           {activeTab === "stock-flow" && (
