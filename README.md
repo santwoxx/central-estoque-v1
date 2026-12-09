@@ -43,7 +43,7 @@ Regras da sincronização (detalhes em `frontend/src/utils/erpSync.ts`):
 ## Linhas de produto (Passeio, Carga, Agrícola e Industrial, Acessórios)
 
 As telas de estoque (Estoque Unificado, Cadastros e Ajustes, Catálogo e o seletor de Entradas e Saídas) têm uma aba por linha, com a contagem de cada uma. A linha é descoberta pela medida e pela descrição (`frontend/src/utils/productLine.ts`):
-- **Carga:** aro 17.5/19.5/22.5/24.5, convencional (750-16, 900-20, 1000-20, 1100-22), pneu tipo C de van (decisão da loja) e carcaça/recapado.
+- **Carga:** aro 17.5/19.5/22.5/24.5, convencional (750-16, 900-20, 1000-20, 1100-22) e carcaça/recapado — pneu de caminhão e ônibus. Pneu tipo C de van fica em Passeio (decisão da loja, 09/12/2026).
 - **Agrícola e Industrial:** medidas agrícolas (12.4-24, 18.4-30, 12.5/80-18), empilhadeira, máquina e quadriciclo.
 - **Acessórios:** câmara de ar, protetor, roda e válvula.
 - **Passeio:** todo o resto, inclusive camionete ("LT").

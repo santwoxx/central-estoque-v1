@@ -5,7 +5,7 @@ import { detectProductLine, productLineOf, type LineFilter, type ProductLine } f
 //
 // Cada acesso (Operadores e Senhas) pode atuar em todas as linhas — o padrão,
 // como sempre foi — ou numa só:
-//   • CARGA   — pneu de caminhão, ônibus e van (tipo C) e TUDO o que é deles:
+//   • CARGA   — pneu de caminhão e ônibus e TUDO o que é deles:
 //               câmara de ar, protetor e roda de caminhão. É a loja de carga
 //               (Itabuna Pneus): ela não enxerga pneu de passeio em tela nenhuma.
 //   • PASSEIO — o resto: passeio, agrícola/máquina e os demais acessórios. Quem
@@ -27,7 +27,7 @@ export const LINE_SCOPES: ReadonlyArray<{ value: LineScope; label: string; short
     value: "CARGA",
     label: "Só Carga",
     short: "Só carga",
-    hint: "Caminhão, ônibus e van (pneu C), e câmara, protetor e roda de caminhão"
+    hint: "Caminhão e ônibus, e câmara, protetor e roda de caminhão"
   },
   {
     value: "PASSEIO",

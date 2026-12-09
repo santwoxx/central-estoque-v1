@@ -73,8 +73,9 @@ export function detectTruckPosition(text: string, brand?: string): TruckPosition
 // ── Onde a posição faz sentido ─────────────────────────────────────
 // Direcional/tração é conversa de caminhão e ônibus: aro 17.5, 19.5, 22.5,
 // convencional (750-16, 900-20, 1000-20) e radial em polegada (1000R20).
-// Pneu de van (tipo C) é Carga, mas não tem posição — sem esta separação, o
-// filtro "Sem posição" encheria de pneu de van a lista do que falta completar.
+// Pneu marcado como Carga na ficha sem ter medida de caminhão (um pneu de van,
+// por exemplo) não tem posição — sem esta separação, o filtro "Sem posição"
+// encheria a lista do que falta completar com o que não tem o que completar.
 function heavyTruckSize(text: string): boolean {
   const s = norm(text);
   if (!s) return false;

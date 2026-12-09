@@ -214,7 +214,8 @@ export default function HowToUse() {
               <ul className="list-disc pl-5 space-y-2">
                 <li>
                   <strong className="text-slate-900">A linha é descoberta sozinha pela medida.</strong> Aro 17.5, 19.5 e 22.5, convencional
-                  (750-16, 900-20, 1000-20, 1100-22) e pneu tipo C de van (ex.: 205/75 R16C) vão para Carga. Câmara de ar, protetor, roda e
+                  (750-16, 900-20, 1000-20, 1100-22), pneu de caminhão e ônibus, vão para Carga. Pneu de van e utilitário (tipo C, ex.:
+                  205/75 R16C) fica em Passeio. Câmara de ar, protetor, roda e
                   válvula vão para Acessórios. Trator, implemento, empilhadeira e quadriciclo vão para Agrícola e Industrial.
                 </li>
                 <li>
@@ -230,7 +231,7 @@ export default function HowToUse() {
                 <li>
                   <strong className="text-slate-900">Linha de atuação de cada usuário.</strong> Em Operadores e Senhas, o administrador
                   escolhe se o acesso vê <strong className="text-slate-900">todas as linhas</strong>,{" "}
-                  <strong className="text-slate-900">só Carga</strong> (pneu de caminhão, ônibus e van e também câmara, protetor e roda de
+                  <strong className="text-slate-900">só Carga</strong> (pneu de caminhão e ônibus e também câmara, protetor e roda de
                   caminhão) ou <strong className="text-slate-900">só Passeio e as demais</strong> (tudo, menos carga). Quem é de uma linha
                   só não vê a outra em tela nenhuma: estoque, cadastros, entradas e saídas, transferências, reservas, relatórios, painel e
                   avisos. Os vendedores cadastrados pelo dono entram na mesma linha dele.

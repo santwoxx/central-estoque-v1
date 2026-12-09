@@ -19,9 +19,12 @@ export type ProductLine = "PASSEIO" | "CARGA" | "AGRO" | "ACESSORIO";
 export type LineFilter = "ALL" | ProductLine;
 
 export const PRODUCT_LINES: ReadonlyArray<{ id: ProductLine; label: string; hint: string }> = [
-  { id: "PASSEIO", label: "Passeio", hint: "Carro, SUV e camionete" },
-  // Pneu tipo C (de van e utilitário) é carga — decisão da loja em 25/11/2026.
-  { id: "CARGA", label: "Carga", hint: "Caminhão, ônibus e van (pneu tipo C)" },
+  // Pneu tipo C (de van e utilitário) é PASSEIO — decisão da loja em
+  // 09/12/2026, que desfez a de 25/11: carga de verdade é pneu de caminhão e
+  // ônibus (o que a Itabuna Pneus vende). Os pneus de van estavam enchendo a
+  // linha de carga nas outras lojas.
+  { id: "PASSEIO", label: "Passeio", hint: "Carro, SUV, camionete e van (pneu tipo C)" },
+  { id: "CARGA", label: "Carga", hint: "Caminhão e ônibus" },
   { id: "AGRO", label: "Agrícola e Industrial", hint: "Trator, implemento, máquina, empilhadeira e quadriciclo" },
   { id: "ACESSORIO", label: "Acessórios", hint: "Câmara de ar, protetor, roda e válvula" }
 ];
@@ -49,12 +52,8 @@ const AGRO_WORDS =
 // Carcaça e recapado são do mundo do caminhão ("Z CARCAÇA 295 XBRI ...").
 const CARGA_WORDS = /\b(CAMINHAO|ONIBUS|CARGA|CARCACA|RECAPADO|RECAPAGEM|RECAUCHUTADO|RESSOLADO)\b/;
 
-// Van e utilitário: a loja nem sempre escreve o "C" na medida ("225/75 R16
-// ZMAX VANMEJOR C30"), mas o nome da linha do pneu entrega. A lona (8PR, 10PR)
-// NÃO serve de pista: pneu A/T de camionete também é 10PR. Pneu de camionete
-// tem "LT" na medida ("LT265/75 R16", "31X10.50 R15LT") e continua em Passeio.
-const VAN_MODELS = /\b(VAN|VANCO|VANCONTACT|VANCAP|VANMAX|VANMEJOR|EUROVAN|EURV2|CARGO|SU-?\s?810)\b/;
-const LIGHT_TRUCK = /\bLT\s?\d|\bLT\b|R\d{2}LT\b/;
+// Van e utilitário (tipo C, "VanContact", "Vanmejor") e camionete (LT) não têm
+// regra própria: caem em Passeio. Só a medida de caminhão e ônibus faz Carga.
 
 // Lê a linha numa medida que COMEÇA no texto recebido. Devolve null quando o
 // texto não começa por uma medida que diga a linha (o pneu de passeio comum).
@@ -93,9 +92,7 @@ function lineFromSize(text: string): ProductLine | null {
     }
   }
 
-  // Pneu tipo C (comercial): "205/75 R16C", "195 R14C", "225/70 R15 C".
-  if (/^\d{3}(?:\/\d{2})?\s?R\s?\d{2}(?:\.\d)?\s?C\b/.test(s)) return "CARGA";
-
+  // Pneu tipo C ("205/75 R16C", "195 R14C") é de van: Passeio (09/12/2026).
   return null;
 }
 
@@ -136,7 +133,6 @@ export function detectProductLine(item: LineSource): ProductLine {
   if (bySize) return bySize;
 
   if (CARGA_WORDS.test(all)) return "CARGA";
-  if (!LIGHT_TRUCK.test(all) && VAN_MODELS.test(`${model} ${description}`)) return "CARGA";
   return "PASSEIO";
 }
 
