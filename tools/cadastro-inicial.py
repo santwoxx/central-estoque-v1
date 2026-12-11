@@ -4,11 +4,12 @@
 #
 #   python tools/cadastro-inicial.py <saida.json> <tabela1.json> [tabela2.json ...]
 #
-# Exemplo (Itabuna Pneus, 10/12/2026 — câmaras, protetores e rodas):
+# Exemplo (Itabuna Pneus, 10/12/2026 — câmaras, protetores, rodas e pneus):
 #   python tools/estoque-time-sistemas.py "TABELA CAMARAS DE AR.pdf" ITA cam.json "--loja=Itabuna pneus" --menor-a-vista
 #   python tools/estoque-time-sistemas.py "TABELA PROTETOR.pdf"      ITA pro.json "--loja=Itabuna pneus" --menor-a-vista
 #   python tools/estoque-time-sistemas.py "TABELA RODAS.pdf"         ITA rod.json "--loja=Itabuna pneus" --menor-a-vista
-#   python tools/cadastro-inicial.py frontend/src/itabuna_estoque.json cam.json pro.json rod.json
+#   python tools/estoque-time-sistemas.py "TABELA ATUALIZADA 10.12.2026.pdf" ITA pne.json "--loja=Itabuna pneus" --menor-a-vista
+#   python tools/cadastro-inicial.py frontend/src/itabuna_estoque.json cam.json pro.json rod.json pne.json
 #
 # Para quando a loja quer os PRODUTOS no sistema (código, medida, marca,
 # modelo, descrição e preço), mas vai lançar o saldo e o custo depois, à mão.

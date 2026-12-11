@@ -316,7 +316,11 @@ BRANDS = [
     ("ARISUN", ["ARISUN"]),
     ("BONNA", ["BONNA"]),
     ("FLEXEN", ["FLEXEN"]),
-    ("MICHELIN", ["MICHELIN"]),
+    # A Itabuna escreve "MICHELLIN" (10/12/2026): sem o alias, a mesma marca
+    # entrava grafada de dois jeitos e o sistema não casava com a SAJ/Valença.
+    ("MICHELIN", ["MICHELIN", "MICHELLIN"]),
+    ("PIRELLI", ["PIRELLI"]),
+    ("CENTELLA", ["CENTELLA"]),
     ("FIRESTONE", ["FIRESTONE"]),
     ("APLUS", ["APLUS"]),
     ("BRIDGESTONE", ["BRIDGESTONE"]),
@@ -372,6 +376,9 @@ MODEL_IMPLIES = [
     (r"\bBRAVURIS\b", "CONTINENTAL"),
     (r"\bDUELLER\b", "BRIDGESTONE"),
     (r"\bECOPLUS\b", "XBRI"),
+    # Itabuna escreve "DIR ECOWAY P2" sem o XBRI; a SAJ escreve o mesmo pneu
+    # como "XBRI ECOWAY P2" — sem esta linha as duas lojas divergem na marca.
+    (r"\bECOWAY\b", "XBRI"),
     (r"\bX?FORZA\b", "XBRI"),
     (r"\bFRD\d+\b", "FARROAD"),
     (r"\bPEAKGRIP\b", "MAXZEZ"),
@@ -390,7 +397,8 @@ MODEL_IMPLIES = [
 UNSURE = {"DRIVE FORCE"}
 
 # Correções de digitação evidentes (o texto original fica em `description`).
-TYPOS = {"ZUPHIRA": "ZYPHIRA", "QUADRICULO": "QUADRICICLO", "OADTRACK": "ROADTRACK"}
+TYPOS = {"ZUPHIRA": "ZYPHIRA", "QUADRICULO": "QUADRICICLO", "OADTRACK": "ROADTRACK",
+         "EMPINHADEIRA": "EMPILHADEIRA"}
 
 # Tokens técnicos que ficam só na descrição: índice de carga/velocidade
 # ("81T", "112A8", "143/141", "106/104R"), lonas ("8PR", "8L"), construção
@@ -407,7 +415,12 @@ BRAND_FILLER = {"TIRE", "TIRES", "TYRE"}
 # "1000-20 DIR CENTELLA CR600" e "235/75 R17.5 DIR KAPSEN" essa palavra era
 # "DIR" (direcional). Se TODAS as palavras forem destas, vale a primeira, como
 # antes ("1300 24 AGRICOLA").
-NOT_BRAND = {"DIR", "DIRECIONAL", "TRA", "TRACAO", "TRAÇÃO", "MISTO", "EMPILHADEIRA"}
+# "MIS" é o misto da Itabuna ("215/75 R17.5 MIS PIRELLI FG01" saía com marca
+# MIS); "AGRICOLA", "COMUM" e "QUADRICICLO" são a aplicação que a Itabuna
+# escreve antes da marca ("PNEU AGRICOLA ... ALLIANCE", "PNEU COMUM 1000-20
+# TRA CENTELLA") — sem eles aqui, a aplicação virava a marca.
+NOT_BRAND = {"DIR", "DIRECIONAL", "TRA", "TRACAO", "TRAÇÃO", "MISTO", "MIS",
+             "EMPILHADEIRA", "AGRICOLA", "COMUM", "QUADRICICLO"}
 
 def fnum(v):
     return int(v) if float(v).is_integer() else round(v, 2)
@@ -442,8 +455,9 @@ SIZE_RX = [
      lambda m: f"{m[1]} R{m[2].upper()}{(m[3] or '').upper()}"),
     # 31X10.50 R15LT (polegada)
     (re.compile(r"\b(\d{2})X(\d{1,2}\.\d{2})\s+R(\d{2})(LT)?\b", re.I), lambda m: f"{m[1]}X{m[2]} R{m[3]}{(m[4] or '').upper()}"),
-    # 24X10-11 · 24X8.00 - 12 (quadriciclo)
-    (re.compile(r"\b(\d{2})X(\d+(?:\.\d+)?)\s*-\s*(\d{2})\b", re.I), lambda m: f"{m[1]}X{m[2]}-{m[3]}"),
+    # 24X10-11 · 24X8.00 - 12 (quadriciclo). A Itabuna escreve com espaço em
+    # volta do X ("24 x 10 -11"): sem o \s*, sobrava a medida "10-11".
+    (re.compile(r"\b(\d{2})\s*X\s*(\d+(?:\.\d+)?)\s*-\s*(\d{2})\b", re.I), lambda m: f"{m[1]}X{m[2]}-{m[3]}"),
     # 12.5/80 R18 · 12.5/80R18 (agrícola radial). Antes caía em nenhum padrão e
     # o produto saía sem medida, com a medida inteira no modelo.
     (re.compile(r"\b(\d{1,2}\.\d)/(\d{2})\s*R\s?(\d{2})\b", re.I), lambda m: f"{m[1]}/{m[2]} R{m[3]}"),
