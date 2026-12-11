@@ -2,7 +2,7 @@
 # ─────────────────────────────────────────────────────────────────
 # Relatório de estoque do ERP (PDF) → JSON de carga do sistema
 #
-#   python tools/estoque-time-sistemas.py <relatorio.pdf> <PREFIXO> <saida.json> [--loja=Nome] [--varejo-nos-dois]
+#   python tools/estoque-time-sistemas.py <relatorio.pdf> <PREFIXO> <saida.json> [--loja=Nome] [--varejo-nos-dois | --menor-a-vista]
 #
 # Exemplo (Valença, 22/09/2026):
 #   python tools/estoque-time-sistemas.py "estoque valencia.pdf" VALENCA frontend/src/valenca_estoque.json --loja=Valença
@@ -71,7 +71,13 @@ if len(sys.argv) < 4:
     sys.exit(2)
 
 PDF, PREFIX, OUT = sys.argv[1], sys.argv[2].upper(), sys.argv[3]
-PRICE_MODE = "varejo_ambos" if "--varejo-nos-dois" in sys.argv else "atacado_vista"
+# --menor-a-vista: o MENOR dos dois preços vai para o à vista e o maior para o
+# a prazo. É o caso da Itabuna Pneus, cujo Time traz o Atacado ACIMA do Varejo
+# (o contrário das outras lojas): a regra padrão deixaria o a prazo menor que o
+# à vista, o que o sistema recusa.
+PRICE_MODE = ("varejo_ambos" if "--varejo-nos-dois" in sys.argv
+              else "menor_vista" if "--menor-a-vista" in sys.argv
+              else "atacado_vista")
 STORE = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--loja=")), PREFIX.title())
 
 DESC_COL = 45   # descrição começa na coluna 51; antes dela (após o código) ficam referência e código de barras
@@ -408,7 +414,8 @@ def fnum(v):
 
 def classify(desc):
     d = desc.upper()
-    if d.startswith("CAMARA DE AR"): return "CAMARA"
+    # "CAMARA DE AR 1000-20" (SAJ, Valença) e "CAMARA AR 1000 - 20" (Itabuna).
+    if re.match(r"CAMARA\s+(?:DE\s+)?AR\b", d): return "CAMARA"
     if d.startswith("PROTETOR"): return "PROTETOR"
     if d.startswith("RODA"): return "RODA"
     if d.startswith("VALVULA"): return "VALVULA"
@@ -586,7 +593,9 @@ def split_tire(desc, flags):
 def split_other(desc, category, flags):
     d = desc.upper().strip()
     if category == "CAMARA":
-        rest = d[len("CAMARA DE AR"):].strip()
+        # O ERP da Itabuna escreve "CAMARA AR" e separa a referência com "|".
+        prefix = re.match(r"CAMARA\s+(?:DE\s+)?AR\b", d)
+        rest = d[prefix.end():].replace("|", " ").strip()
         # Da mais específica para a mais genérica. A versão anterior aceitava
         # só uma casa decimal: "10.00 - 20" virava medida "10.0" e "0 20" ia
         # parar no modelo.
@@ -596,6 +605,7 @@ def split_other(desc, category, flags):
             (r"(\d{3}/\d{2})\s*R\s?(\d{2}(?:\.\d)?)", lambda m: f"{m[1]} R{m[2]}"),           # 275/80 R22.5
             (r"(\d{1,2}\.\d{1,2})\s*R\s?(\d{2})", lambda m: f"{m[1]} R{m[2]}"),                # 11.00 R22
             (r"(\d{1,2}\.\d{1,2})\s*-\s*(\d{1,2}(?:\.\d)?)", lambda m: f"{m[1]}-{m[2]}"),      # 10.00 - 20 · 9.5-24
+            (r"\b(\d{1,2})\s*-\s*(\d{2}\.\d)(?!\d)", lambda m: f"{m[1]}-{m[2]}"),               # 10-16.5 · 12 - 16.5
             (r"(\d{3,4})\s*X\s*(\d{2})", lambda m: f"{m[1]}X{m[2]}"),                          # 1100X22
             (r"(\d{3,4})\s*-\s*(\d{2})", lambda m: f"{m[1]}-{m[2]}"),                          # 750 - 18
             (r"(\d{1,2}\.\d)/(\d{2})", lambda m: f"{m[1]}/{m[2]}"),                            # 14.9/24
@@ -612,7 +622,8 @@ def split_other(desc, category, flags):
     if category == "PROTETOR":
         # O resto da descrição vira modelo: três "PROTETOR ARO 25" diferentes
         # (ECOBOR RADIAL, 520MM, 430mm) não podem ficar idênticos no catálogo.
-        m = re.search(r"ARO\s*(\d{1,2}(?:\.\d)?)(?:\s*-\s*(\d{2}))?", d)
+        # "ARO 16", "ARO 12-16" e — na Itabuna — "ARO - 16".
+        m = re.search(r"ARO\s*(?:-\s*)?(\d{1,2}(?:\.\d)?)(?:\s*-\s*(\d{2}))?", d)
         if m:
             aro = str(int(m.group(1))) if m.group(1).isdigit() else m.group(1)
             size = f"ARO {aro}-{m.group(2)}" if m.group(2) else f"ARO {aro}"
@@ -637,13 +648,27 @@ def split_other(desc, category, flags):
             if m:
                 size = f"ARO {m.group(1)}"                          # "SPEEDMAX 17.5 6 FUROS"
             else:
-                m = re.search(r"\b(\d{3})\b(?=\s+\d{1,2}\s*(?:F\b|FUROS))", d) or \
+                # "RODA 275 10 FUROS" e — na Itabuna — "RODA FERRO 275 - 08 FUROS",
+                # "RODA FERRO 295 - RAIADA".
+                m = re.search(r"\b(\d{3})\b(?=\s*-?\s*\d{1,2}\s*(?:F\b|FUROS))", d) or \
+                    re.search(r"\b(\d{3})\b(?=\s*-?\s*RAIADA)", d) or \
                     re.search(r"RODA\s+(\d{3})\b", d) or re.search(r"\b(\d{3})\s*$", d)
                 size = m.group(1) if m else ""
+                # A largura do pneu diz o aro da roda de caminhão: 215 é 17.5
+                # (215/75 R17.5); 275, 295 e 315 são 22.5. Gravada como
+                # "275/22.5", que é como o sistema reconhece roda de caminhão
+                # (linha Carga). Larguras que servem em mais de um aro ficam como estão.
+                if size in RODA_ARO:
+                    size = f"{size}/{RODA_ARO[size]}"
     model = d.replace("RODA", "", 1)
     if m:
         model = model.replace(m.group(0) if m.group(0).startswith("ARO") else m.group(1), "", 1)
-    return size, "RODA", re.sub(r"\s+", " ", model).strip()
+        # "FERRO 275 - 08 FUROS" sem a largura vira "FERRO - 08 FUROS": o traço
+        # que separava a largura da furação sai junto.
+        model = re.sub(r"\s+-\s+(?=\d|RAIADA)", " ", model)
+    return size, "RODA", re.sub(r"\s+", " ", model).strip(" -").strip()
+
+RODA_ARO = {"215": "17.5", "235": "17.5", "275": "22.5", "295": "22.5", "315": "22.5"}
 
 items, report = [], []
 for r in rows:
@@ -667,6 +692,15 @@ for r in rows:
 
     if PRICE_MODE == "atacado_vista":
         cash, inst = r["atacado"], r["varejo"]
+    elif PRICE_MODE == "menor_vista":
+        # Zero é "sem preço" no ERP, não o menor preço.
+        both = [p for p in (r["varejo"], r["atacado"]) if p > 0]
+        cash, inst = (min(both), max(both)) if both else (0, 0)
+        if r["varejo"] > 0 and r["atacado"] > 0 and r["atacado"] < r["varejo"]:
+            flags.append(f"Atacado ({r['atacado']:,.2f}) MENOR que o Varejo ({r['varejo']:,.2f}), "
+                         "ao contrário dos outros — confira o preço")
+        elif (r["varejo"] > 0) != (r["atacado"] > 0):
+            flags.append("só um dos dois preços preenchido no ERP — à vista e a prazo iguais")
     else:
         cash, inst = r["varejo"], r["varejo"]
 

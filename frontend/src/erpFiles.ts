@@ -3,6 +3,9 @@ import sajEstoqueData from "./saj_estoque.json";
 import autocarEstoqueData from "./autocar_estoque.json";
 import valencaEstoqueData from "./valenca_estoque.json";
 import centralAutocenterEstoqueData from "./central_autocenter_estoque.json";
+// Itabuna Pneus: cadastro inicial sem saldo (tools/cadastro-inicial.py) — lista
+// pura, sem a hora do relatório: o botão só cadastra o que falta.
+import itabunaEstoqueData from "./itabuna_estoque.json";
 
 // Arquivos do ERP embutidos no app (gerados por tools/estoque-time-sistemas.py).
 //
@@ -14,7 +17,8 @@ export const ERP_FILES = {
   saj: parseErpStockFile(sajEstoqueData),
   autocar: parseErpStockFile(autocarEstoqueData),
   valenca: parseErpStockFile(valencaEstoqueData),
-  centralAutocenter: parseErpStockFile(centralAutocenterEstoqueData)
+  centralAutocenter: parseErpStockFile(centralAutocenterEstoqueData),
+  itabuna: parseErpStockFile(itabunaEstoqueData)
 };
 
 export type ErpFiles = typeof ERP_FILES;

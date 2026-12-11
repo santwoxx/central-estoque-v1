@@ -935,6 +935,12 @@ export default function StockTable({
   const handleInjectCentralAutocenterEstoque = () =>
     openErpSync("Central Autocenter", n => n.includes("AUTOCENTER"), erpFiles?.centralAutocenter);
 
+  // Itabuna Pneus: cadastro inicial (câmaras, protetores e rodas) SEM saldo e
+  // sem custo — arquivo sem a hora do relatório, então o botão só cadastra o
+  // que falta e nunca mexe no que já existe (ver tools/cadastro-inicial.py).
+  const handleInjectItabunaEstoque = () =>
+    openErpSync("Itabuna Pneus", n => n.includes("ITABUNA"), erpFiles?.itabuna);
+
   // Helper to open print window for thermal receipt
   const handlePrintReceipt = (receipt: any) => {
     const printWindow = window.open("", "_blank");
@@ -2090,6 +2096,19 @@ export default function StockTable({
               className="flex items-center justify-center gap-1.5 px-5 py-2.5 bg-orange-600 hover:bg-orange-700 text-white border border-orange-700 font-bold rounded-xl text-xs shadow-sm hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
             >
               {isInjecting || (!erpFiles && !erpFilesError) ? <Loader2 size={15} className="animate-spin" /> : <Activity size={15} />} {erpButtonLabel(erpFiles?.centralAutocenter, "Central Autocenter")}
+            </button>
+          )}
+
+          {/* INJETAR ESTOQUE ITABUNA PNEUS (cadastro inicial, sem saldo) */}
+          {user.role === "admin" && (
+            <button
+              type="button"
+              onClick={handleInjectItabunaEstoque}
+              disabled={isInjecting || !erpFiles}
+              title={erpButtonTitle(erpFiles?.itabuna, erpFilesError)}
+              className="flex items-center justify-center gap-1.5 px-5 py-2.5 bg-orange-600 hover:bg-orange-700 text-white border border-orange-700 font-bold rounded-xl text-xs shadow-sm hover:scale-[1.02] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+            >
+              {isInjecting || (!erpFiles && !erpFilesError) ? <Loader2 size={15} className="animate-spin" /> : <Activity size={15} />} {erpButtonLabel(erpFiles?.itabuna, "Itabuna")}
             </button>
           )}
 
