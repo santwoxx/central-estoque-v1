@@ -832,7 +832,10 @@ for r in rows:
         "priceCash": fnum(cash),
         "priceInstallment": fnum(inst),
         "price": fnum(cash),
-        "costPrice": 0,
+        # O "Modelo 3 - Custo, Preço e Margem" imprime o custo de cada produto.
+        # Os outros relatórios não têm a coluna: aí `custo` não existe e fica 0
+        # ("custo não informado", ver costPrice em types.ts) — nunca inventar.
+        "costPrice": fnum(r.get("custo", 0)),
         "notes": f"Estoque {STORE} — relatório {REPORT_NAME} de {report_date}. Código no ERP: {r['codigo']}"
                  + (f". Referência: {r['referencia']}" if r["referencia"] and not ref_is_price else ""),
         "description": desc

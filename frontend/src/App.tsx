@@ -186,6 +186,7 @@ import {
   isCostStaff,
   movePublicCosts,
   nextMoveChunk,
+  PRIVATE_COSTS_COLLECTION,
   publicCostEntryOf,
   subscribePrivateCosts,
   withPrivateCosts,
@@ -2387,7 +2388,22 @@ export default function App() {
 
     // Estoque da loja, lido do SERVIDOR — não o array em memória.
     const liveSnap = await getDocs(query(collection(db, "stock"), where("companyId", "==", company.id)));
-    const live = liveSnap.docs.map(d => toErpLiveDoc(d.id, d.data()));
+    // Custo de verdade: mora em `stock_costs` (privado) depois que o navegador
+    // move — ver utils/privateCosts.ts. Se a regra ainda não estiver publicada,
+    // a leitura falha e vale o que estiver no documento público. Sem isso, todo
+    // produto seria visto como "sem custo" a cada clique.
+    const costSnap = await getDocs(
+      query(collection(db, PRIVATE_COSTS_COLLECTION), where("companyId", "==", company.id))
+    ).catch(() => null);
+    const savedCosts = new Map<string, number>();
+    costSnap?.forEach(d => {
+      const value = Number(d.data().costPrice) || 0;
+      if (value > 0) savedCosts.set(d.id, value);
+    });
+    const live = liveSnap.docs.map(d => {
+      const data = d.data();
+      return toErpLiveDoc(d.id, data, savedCosts.get(d.id) ?? (Number(data.costPrice) || 0));
+    });
 
     // O que o sistema movimentou nesta loja depois da emissão do relatório.
     const reportMs = erpReportMillis(file.report);
@@ -2517,6 +2533,10 @@ export default function App() {
             update.priceInstallment = e.priceAfter.installment;
             update.price = e.priceAfter.cash;
           }
+          // Só preenche custo que está vazio. A tela de Cadastros grava o custo
+          // no produto e o efeito "guardar custo" o move para stock_costs
+          // (utils/privateCosts.ts) — mesmo caminho de todas as outras telas.
+          if (e.costChanged && e.costAfter !== undefined) update.costPrice = e.costAfter;
           transaction.update(doc(db, "stock", e.stockItemId!), update);
 
           const parts: string[] = [];
@@ -2531,6 +2551,11 @@ export default function App() {
             );
           }
           if (e.priceChanged) parts.push(`preço: ${priceText(e.priceBefore)} → ${priceText(e.priceAfter)}`);
+          if (e.costChanged) {
+            parts.push(
+              `custo: ${e.costBefore ? formatBRL(e.costBefore) : "sem custo"} → ${formatBRL(e.costAfter ?? 0)}`
+            );
+          }
 
           // AJUSTE, e não ENTRADA/SAÍDA: a diferença é acerto de inventário
           // contra o ERP, não uma venda ou compra feita agora. Gravada como

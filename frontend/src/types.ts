@@ -1078,7 +1078,7 @@ export type ErpSyncMode = "SINCRONIZAR" | "SO_CADASTRAR";
 
 export type ErpSyncAction =
   | "CRIAR"        // não existe na loja
-  | "ATUALIZAR"    // saldo e/ou preço mudam
+  | "ATUALIZAR"    // saldo, preço e/ou custo (só quando estava sem custo) mudam
   | "ZERAR"        // estava na loja, não está mais no relatório
   | "SEM_MUDANCA"
   | "CONFERIR"     // o sistema não decide sozinho: fica como está e vai para a lista
@@ -1094,8 +1094,13 @@ export interface ErpSyncPreviewItem {
   targetQuantity: number | null;   // saldo que fica (null = não mexe)
   priceBefore?: { cash: number; installment: number };
   priceAfter?: { cash: number; installment: number };
+  // Custo do produto (0 = "não informado", ver costPrice em StockItem). O
+  // arquivo do ERP só PREENCHE quem está sem custo; custo digitado não muda.
+  costBefore?: number;
+  costAfter?: number;
   quantityChanged: boolean;
   priceChanged: boolean;
+  costChanged?: boolean;
   notes: string[];
 }
 
@@ -1106,12 +1111,13 @@ export interface ErpSyncResult {
   companyName: string;
   report: ErpStockReport | null;
   created: number;
-  updated: number;               // saldo e/ou preço
+  updated: number;               // saldo, preço e/ou custo
   zeroed: number;
   unchanged: number;
   review: number;                // CONFERIR
   skipped: number;               // IGNORAR
   priceChanges: number;
+  costChanges: number;           // produtos que estavam sem custo e receberam o do ERP
   movedAfterReport: number;      // produtos com movimentação depois do relatório
   productsBefore: number;
   unitsBefore: number;

@@ -115,7 +115,7 @@ const erpButtonTitle = (file: ErpStockFile | undefined, loadError: boolean) =>
     : file.report
     ? `Relatório ${file.report.system} de ${file.report.issuedAt} — ${file.report.products} produtos, ` +
       `${file.report.units} un. Mostra tudo o que vai mudar antes de gravar.`
-    : `Arquivo sem a data do relatório: só cadastra os produtos que faltam (${file.items.length} no arquivo).`;
+    : `Arquivo sem a data do relatório: só cadastra os produtos que faltam e completa o custo de quem está sem custo (${file.items.length} no arquivo).`;
 
 // Filtros da prévia da sincronização.
 type ErpSyncFilter = "ALTERACOES" | "CONFERIR" | "SEM_MUDANCA" | "TUDO";
@@ -221,7 +221,7 @@ function ErpSyncPreviewModal({
     { label: "Novos", value: String(result.created), hint: `+${view.unitsIn} un`, className: "border-emerald-200 bg-emerald-50 text-emerald-800" },
     { label: "Saldo muda", value: String(view.quantityUpdates), hint: "produtos", className: "border-blue-200 bg-blue-50 text-blue-800" },
     { label: "Zerados", value: String(result.zeroed), hint: `−${view.unitsZeroed} un`, className: "border-red-200 bg-red-50 text-red-800" },
-    { label: "Preço muda", value: String(result.priceChanges), hint: "produtos", className: "border-indigo-200 bg-indigo-50 text-indigo-800" },
+    { label: "Preço muda", value: String(result.priceChanges), hint: result.costChanges > 0 ? `${result.costChanges} com custo` : "produtos", className: "border-indigo-200 bg-indigo-50 text-indigo-800" },
     { label: "Conferir", value: String(result.review + result.skipped), hint: "não serão mexidos", className: "border-amber-200 bg-amber-50 text-amber-800" },
     { label: "Saldo da loja", value: `${result.unitsBefore} → ${result.unitsAfter}`, hint: "un", className: "border-slate-200 bg-slate-50 text-slate-800" }
   ];
@@ -252,6 +252,12 @@ function ErpSyncPreviewModal({
       `confira os "possíveis duplicados" na lista.`
     );
   }
+  if (result.costChanges > 0) {
+    warnings.push(
+      `${result.costChanges} produto(s) estavam sem custo e recebem o custo do ERP. Custo já preenchido na ` +
+      `loja não é alterado.`
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-60 bg-slate-900/70 flex items-center justify-center p-4">
@@ -268,7 +274,7 @@ function ErpSyncPreviewModal({
                 {report.footerVerified ? " · conferido com o rodapé do PDF" : ""}.
               </>
             ) : (
-              <>Arquivo sem a data do relatório: só os produtos que faltam serão cadastrados — saldo e preço do que já existe não mudam.</>
+              <>Arquivo sem a data do relatório: só os produtos que faltam serão cadastrados — saldo e preço do que já existe não mudam; o custo só é preenchido em quem está sem custo.</>
             )}{" "}
             Nada foi gravado ainda.
           </p>
@@ -330,6 +336,7 @@ function ErpSyncPreviewModal({
                     <th className="text-right py-2 pl-3" title="Movimentado no sistema depois da emissão do relatório">Após rel.</th>
                     <th className="text-right py-2 pl-3">Fica</th>
                     <th className="text-right py-2 pl-3">À vista</th>
+                    <th className="text-right py-2 pl-3" title="Custo do ERP, só para quem ainda está sem custo">Custo</th>
                     <th className="text-left py-2 pl-3">O que acontece</th>
                   </tr>
                 </thead>
@@ -358,6 +365,18 @@ function ErpSyncPreviewModal({
                             <span className="text-slate-500">{price ? formatBRL(price.cash) : "—"}</span>
                           )}
                         </td>
+                        <td className="py-1.5 pl-3 text-right font-mono font-bold whitespace-nowrap">
+                          {it.costChanged ? (
+                            <>
+                              <span className="text-slate-400 line-through mr-1">
+                                {it.costBefore ? formatBRL(it.costBefore) : "—"}
+                              </span>
+                              <span className="text-emerald-700">{formatBRL(it.costAfter ?? 0)}</span>
+                            </>
+                          ) : (
+                            <span className="text-slate-500">{it.costAfter ? formatBRL(it.costAfter) : "—"}</span>
+                          )}
+                        </td>
                         <td className="py-1.5 pl-3">
                           <span className={`inline-block px-1.5 py-0.5 rounded border text-[9px] font-black uppercase tracking-wider ${ERP_ACTION_STYLE[it.action].className}`}>
                             {ERP_ACTION_STYLE[it.action].label}
@@ -377,9 +396,9 @@ function ErpSyncPreviewModal({
 
         <div className="px-5 py-4 border-t border-slate-100 flex flex-wrap gap-2 justify-end items-center shrink-0">
           <span className="text-[10px] font-bold text-slate-500 mr-auto max-w-md">
-            Nos produtos que já existem mudam só saldo e preço — marca, modelo, medida, custo e foto ficam
-            como estão. Reserva nunca é solta. Cada alteração fica na Auditoria como "Ajuste", com o saldo de
-            antes e o de depois.
+            Nos produtos que já existem mudam só saldo e preço — e o custo é preenchido apenas em quem está sem
+            custo; custo digitado na loja não é alterado. Marca, modelo, medida e foto ficam como estão. Reserva
+            nunca é solta. Cada alteração fica na Auditoria como "Ajuste", com o saldo de antes e o de depois.
           </span>
           <button
             type="button"
@@ -415,6 +434,7 @@ function ErpSyncDoneModal({ result, onClose }: { result: ErpSyncResult; onClose:
         </h3>
         <p className="text-[12px] font-bold text-slate-600">
           {result.created} produto(s) novo(s), {result.updated} atualizado(s), {result.zeroed} zerado(s)
+          {result.costChanges > 0 ? ` · ${result.costChanges} com custo preenchido` : ""}
           {result.review + result.skipped > 0 ? ` · ${result.review + result.skipped} para conferir` : ""}.
           {" "}Saldo da loja: {result.unitsBefore} → {result.unitsAfter} un.
         </p>

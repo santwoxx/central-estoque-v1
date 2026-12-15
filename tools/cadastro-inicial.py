@@ -24,11 +24,16 @@
 #     do Modelo 3 é o Varejo) e ele é um dos dois da anterior, o par à vista /
 #     a prazo da anterior fica — senão o a prazo se perderia; se o preço mudou,
 #     vale o novo.
-#   • Quantidade 0 e custo 0 ("não informado") em todos.
+#   • Quantidade 0 em todos. O CUSTO vem junto quando a tabela é do "Modelo 3 -
+#     Custo, Preço e Margem" (as tabelas de pneu da Itabuna); nas tabelas sem a
+#     coluna de custo ele fica 0 ("não informado"). Na junção, a tabela mais
+#     nova manda no custo — mas custo 0 nunca apaga um custo já conhecido.
 #   • Grava a LISTA PURA, sem o bloco "report": é esse formato que faz o botão
 #     do sistema entrar no modo "só cadastrar o que falta". Ele cria o que não
 #     existe e NUNCA mexe em saldo, preço ou cadastro de produto que já existe
-#     — clicar de novo depois que a loja lançou as quantidades não zera nada.
+#     — a única exceção é o CUSTO: quem está sem custo recebe o custo do arquivo
+#     (custo já preenchido nunca é sobrescrito). Clicar de novo depois que a
+#     loja lançou as quantidades não zera nada.
 # ─────────────────────────────────────────────────────────────────
 import io, json, re, sys
 
@@ -44,6 +49,7 @@ if len(ARGS) < 2:
 OUT, SOURCES = ARGS[0], ARGS[1:]
 by_sku, order, origin = {}, [], {}
 kept_pair, new_price, replaced = [], [], 0
+kept_cost = 0
 for src in SOURCES:
     data = json.load(io.open(src, encoding="utf-8"))
     report = data.get("report") or {} if isinstance(data, dict) else {}
@@ -56,7 +62,13 @@ for src in SOURCES:
         notes = f"Tabela do ERP de {report.get('issuedAt', '?')} · código no ERP {code}"
         if ref and ref != "0":
             notes += f" · ref. {ref}"
-        item = {**it, "quantity": 0, "costPrice": 0, "notes": notes}
+        cost = float(it.get("costPrice") or 0)
+        item = {
+            **it,
+            "quantity": 0,
+            "costPrice": int(cost) if cost.is_integer() else round(cost, 2),
+            "notes": notes
+        }
 
         old = by_sku.get(sku)
         if old is not None:
@@ -65,6 +77,11 @@ for src in SOURCES:
                       "Use --mais-nova-vence se a tabela mais nova deve atualizar a anterior.")
                 sys.exit(1)
             replaced += 1
+            # Custo 0 é "não informado", não "custo zero": uma tabela sem a
+            # coluna de custo (Modelo 1) não apaga o custo que a anterior trouxe.
+            if item["costPrice"] <= 0 < old["costPrice"]:
+                item["costPrice"] = old["costPrice"]
+                kept_cost += 1
             single = item["priceCash"] == item["priceInstallment"]
             if single and item["priceCash"] in (old["priceCash"], old["priceInstallment"]) \
                     and old["priceInstallment"] != old["priceCash"]:
@@ -80,9 +97,12 @@ for src in SOURCES:
 
 items = [by_sku[s] for s in order]
 io.open(OUT, "w", encoding="utf-8", newline="\n").write(json.dumps(items, ensure_ascii=False, indent=2) + "\n")
-print(f"{len(items)} produtos gravados em {OUT} — quantidade 0, sem custo, modo 'só cadastrar o que falta'.")
+with_cost = sum(1 for it in items if it["costPrice"] > 0)
+print(f"{len(items)} produtos gravados em {OUT} — quantidade 0, {with_cost} com custo, "
+      "modo 'só cadastrar o que falta'.")
 if replaced:
     print(f"  {replaced} códigos em mais de uma tabela: cadastro da mais nova; "
-          f"{len(kept_pair)} mantiveram o par à vista/a prazo da anterior; {len(new_price)} com preço novo:")
+          f"{len(kept_pair)} mantiveram o par à vista/a prazo da anterior; {len(new_price)} com preço novo"
+          + (f"; {kept_cost} mantiveram o custo da anterior" if kept_cost else "") + ":")
     for line in new_price:
         print("   $", line)
