@@ -255,9 +255,56 @@ def ler_listagem_produtos():
     return rows, report_date, ok, footer, tot, resumo, "Listagem de Produtos"
 
 
+def ler_time_modelo3():
+    """RELATÓRIO DE ESTOQUE do Time, "Modelo 3 - Custo, Preço e Margem do período"
+    (tabela de pneus da Itabuna Pneus, 14/12/2026): Código, Descrição, Un,
+    Saldo, Preço, Custo e Margem — um preço só e sem Referência/Cód. de barras.
+    O rodapé traz a quantidade de produtos, o total em preço (saldo × preço) e
+    o total em custo (saldo × custo); os três têm que bater."""
+    rows, footer, report_date = [], None, ""
+    for pi, page in enumerate(PAGES, 1):
+        for line in page.splitlines():
+            parts = segments(line)
+            if not parts:
+                continue
+            text = line.strip()
+            dm = re.search(r"(\d{2}/\d{2}/\d{4} \d{2}:\d{2})(:\d{2})?", text)
+            if dm and "Time Sistemas" in text:
+                report_date = dm.group(1)
+                REPORT_TIME["segundos"] = (dm.group(2) or ":00")[1:]
+            if pi == 1:
+                for k, v in re.findall(r"\b(Grupo|Marca|Saldo):\s*(\S+)", text):
+                    FILTROS.setdefault(k, v)
+            if "Quantidade de produtos na lista" in text:
+                nums = re.findall(r"[\d.]+,\d+|\d+", text.split(":", 1)[1])
+                footer = {"produtos": int(nums[0]), "preco": num(nums[1]), "custo": num(nums[2])}
+                continue
+            if not re.fullmatch(r"\d+", parts[0][1]):
+                continue
+            un_idx = next((i for i, (_, t) in enumerate(parts) if t == "UN"), None)
+            if un_idx is None or len(parts) < un_idx + 4:
+                continue
+            saldo, preco, custo = (num(parts[un_idx + k][1]) for k in (1, 2, 3))
+            rows.append({
+                "page": pi, "codigo": parts[0][1], "referencia": "", "barcode": "",
+                "descricao": " ".join(t for _, t in parts[1:un_idx]),
+                "saldo": saldo, "varejo": preco, "atacado": preco, "custo": custo
+            })
+    tot = {
+        "produtos": len(rows),
+        "preco": round(sum(r["saldo"] * r["varejo"] for r in rows), 2),
+        "custo": round(sum(r["saldo"] * r["custo"] for r in rows), 2),
+    }
+    ok = bool(footer) and all(abs(footer[k] - tot[k]) < 0.005 for k in footer)
+    resumo = (f"{tot['produtos']} produtos, {int(sum(r['saldo'] for r in rows))} un, "
+              f"preço R$ {tot['preco']:,.2f}, custo R$ {tot['custo']:,.2f}")
+    return rows, report_date, ok, footer, tot, resumo, "Time Sistemas (Modelo 3)"
+
+
 EH_LISTAGEM = any("LISTAGEM DE PRODUTOS" in p for p in PAGES)
+EH_MODELO3 = not EH_LISTAGEM and any("Custo, Pre" in p and "Margem" in p for p in PAGES)
 rows, report_date, conferiu, footer, tot, resumo, REPORT_NAME = (
-    ler_listagem_produtos() if EH_LISTAGEM else ler_time_sistemas()
+    ler_listagem_produtos() if EH_LISTAGEM else ler_time_modelo3() if EH_MODELO3 else ler_time_sistemas()
 )
 
 if not conferiu:
@@ -321,6 +368,20 @@ BRANDS = [
     ("MICHELIN", ["MICHELIN", "MICHELLIN"]),
     ("PIRELLI", ["PIRELLI"]),
     ("CENTELLA", ["CENTELLA"]),
+    # Marcas da tabela de pneus da Itabuna (14/12/2026) que não estavam aqui:
+    # sem elas a marca saía pela "primeira palavra que sobra", com alerta.
+    ("DERUIBO", ["DERUIBO"]),
+    ("DOUBLESTAR", ["DOUBLESTAR"]),
+    ("NEUPAR", ["NEUPAR"]),
+    ("SUPERCARGO", ["SUPERCARGO"]),
+    ("AGATE", ["AGATE"]),
+    ("DPLUS", ["DPLUS"]),
+    ("FRICO", ["FRICO"]),
+    ("FORCEMAX", ["FORCEMAX"]),
+    ("EVEREST", ["EVEREST"]),
+    ("ASCENSO", ["ASCENSO"]),
+    ("MRL", ["MRL"]),
+    ("FORERUNNER", ["FORERUNNER"]),
     ("FIRESTONE", ["FIRESTONE"]),
     ("APLUS", ["APLUS"]),
     ("BRIDGESTONE", ["BRIDGESTONE"]),
@@ -398,14 +459,18 @@ UNSURE = {"DRIVE FORCE"}
 
 # Correções de digitação evidentes (o texto original fica em `description`).
 TYPOS = {"ZUPHIRA": "ZYPHIRA", "QUADRICULO": "QUADRICICLO", "OADTRACK": "ROADTRACK",
-         "EMPINHADEIRA": "EMPILHADEIRA"}
+         "EMPINHADEIRA": "EMPILHADEIRA",
+         # Itabuna, tabela de pneus de 14/12/2026: a mesma marca escrita de dois
+         # jeitos virava duas marcas no filtro.
+         "WESLTAKE": "WESTLAKE", "DERUBIO": "DERUIBO", "DOUBLESSTAR": "DOUBLESTAR",
+         "BRACK": "BLACK", "FORERRUNER": "FORERUNNER"}
 
 # Tokens técnicos que ficam só na descrição: índice de carga/velocidade
 # ("81T", "112A8", "143/141", "106/104R"), lonas ("8PR", "8L"), construção
 # ("XL", "FR", "TL", "SL", "LT") e letra da lateral ("OWL", "RWL", "WL" — letra
 # branca/contornada, não é marca).
 TECH = re.compile(
-    r"^(\d{2,3}[A-Za-z]\d?|\d{2,3}/\d{2,3}[A-Za-z]?|\d{1,2}PR|\d{1,2}L|XL|FR|TL|SL|LT|RWL|OWL|WL|-)$", re.I)
+    r"^(\d{2,3}[A-Za-z]\d?|\d{2,3}/\d{2,3}[A-Za-z]?|\d{1,2}PR|\d{1,2}L|XL|FR|TL|TT|SL|LT|RWL|OWL|WL|-)$", re.I)
 
 # Palavras que acompanham a marca e não são modelo ("JK TIRE").
 BRAND_FILLER = {"TIRE", "TIRES", "TYRE"}
@@ -420,7 +485,10 @@ BRAND_FILLER = {"TIRE", "TIRES", "TYRE"}
 # escreve antes da marca ("PNEU AGRICOLA ... ALLIANCE", "PNEU COMUM 1000-20
 # TRA CENTELLA") — sem eles aqui, a aplicação virava a marca.
 NOT_BRAND = {"DIR", "DIRECIONAL", "TRA", "TRACAO", "TRAÇÃO", "MISTO", "MIS",
-             "EMPILHADEIRA", "AGRICOLA", "COMUM", "QUADRICICLO"}
+             "EMPILHADEIRA", "AGRICOLA", "COMUM", "QUADRICICLO",
+             # Tipo de banda do pneu agrícola ("12PR R1 AL324") e NHS ("Non-Highway
+             # Service", pneu fora de estrada: "600/9 NHS GRIPMASTER"), não marca.
+             "R1", "R2", "R3", "R4", "NHS"}
 
 def fnum(v):
     return int(v) if float(v).is_integer() else round(v, 2)
@@ -450,6 +518,8 @@ SIZE_RX = [
     # "R15 CROSSWIND" seria comido e sobraria "ROSSWIND" no modelo.
     (re.compile(r"\b(\d{3}/\d{2})\s*(Z?R)\s?(\d{2}(?:\.\d)?C?)(?![\d.])(?:\s(C)\b)?", re.I),
      lambda m: f"{m[1]} {m[2].upper()}{m[3].upper()}{(m[4] or '').upper()}"),
+    # 205/50-10 (carrinho de golfe): sem esta linha caía no "50-10" abaixo.
+    (re.compile(r"\b(\d{3}/\d{2})-(\d{2})\b"), lambda m: f"{m[1]}-{m[2]}"),
     # 195 R14C · 195 R14 · 185 R14LT · 195 R14 C
     (re.compile(r"\b(\d{3})\s+R(\d{2}C?)(?![\d.])(?:\s(C)\b)?", re.I),
      lambda m: f"{m[1]} R{m[2].upper()}{(m[3] or '').upper()}"),
@@ -489,7 +559,38 @@ def extract_size(text):
     return "", text
 
 def split_tire(desc, flags):
+    # Aro com vírgula ("295/80 R22,5") e aro cortado pelo ERP ("295/80 R22."):
+    # sem isto a medida saía "R22" e o ",5" (ou o "R22." inteiro) ia para o
+    # modelo ou virava a marca. Só aro de caminhão termina em ".5".
+    desc = re.sub(r"\b(R\s?\d{2}),(\d)\b", r"\1.\2", desc)
+    fixed = re.sub(r"\bR(17|19|22|24)\.(?=\s|$)", r"R\1.5", desc)
+    if fixed != desc:
+        flags.append("aro cortado pelo ERP (completado com .5)")
+        desc = fixed
+    # Aro sumido: "PNEU 235/75.5 DIR ECOPLUS" (Itabuna) é 235/75 R17.5. Perfil
+    # 75 de caminhão leve é aro 17.5; perfil 80 é aro 22.5. Fora disso, não
+    # adivinha — sai sem medida e o alerta manda conferir.
+    m = re.search(r"\b(\d{3})/(75|80)\.5\b", desc)
+    if m:
+        aro = "17.5" if m[2] == "75" else "22.5"
+        desc = desc[:m.start()] + f"{m[1]}/{m[2]} R{aro}" + desc[m.end():]
+        flags.append(f"aro faltando no ERP ({m[0]} → {m[1]}/{m[2]} R{aro}) — conferir")
+    # Letra de velocidade solta do índice de carga ("143/141 J") e lonas
+    # quebradas no fim ("J 1 8" = 18 lonas): sobravam no modelo como "J 1 8".
+    # Só as letras de pneu de carga (J a M) — "149/146 X MULTI" é modelo.
+    desc = re.sub(r"\b(\d{2,3}/\d{2,3})\s+([JKLM])(?=\s|$)", r"\1\2", desc)
+    desc = re.sub(r"(\d{2,3}/\d{2,3}[JKLM])\s+(\d)\s(\d)$", r"\1", desc)
+    # Lonas por extenso ("28 LONAS", "16 LONAS"): é o mesmo que "28PR" — fica
+    # só na descrição. E "12PRL2" (lonas grudadas na banda L2) vira "12PR L2",
+    # para o 12PR sair do modelo e o L2 ficar.
+    desc = re.sub(r"\b(\d{1,2})\s+(?:LONAS?|PR)\b", r"\1PR", desc, flags=re.I)
+    desc = re.sub(r"\b(\d{1,2}PR)([A-Z]\d)\b", r"\1 \2", desc, flags=re.I)
     size, rest = extract_size(desc)
+    # Recapado da Itabuna: "PNEU REFORMADO 275 APOLLO 5223" — só a largura.
+    if not size:
+        m = re.search(r"\bREFORMADO\s+(\d{3})\b", rest, re.I)
+        if m:
+            size, rest = m.group(1), (rest[:m.start(1)] + rest[m.end(1):]).strip()
     # Medida repetida pelo ERP ("215/75 R17.5 R17.5 TRA…"): some só a palavra
     # IGUAL ao aro já extraído — "R26" do Bridgestone é nome de modelo e fica.
     rim = re.search(r"R(\d{2}(?:\.\d)?)C?$", size)
@@ -497,6 +598,10 @@ def split_tire(desc, flags):
     words = []
     for w in rest.split():
         if dup_rim and w.upper() == dup_rim:
+            continue
+        # "16LONAS": número de lonas grudado — fica só na descrição. Sem isto a
+        # regra do índice grudado abaixo partia em "16L" + "ONAS".
+        if re.fullmatch(r"\d{1,2}LONAS?", w, re.I):
             continue
         # "85VEVOXX": índice de velocidade grudado na marca.
         g = re.fullmatch(r"(\d{2,3}[A-Z])([A-Z]{3,})", w, re.I)
