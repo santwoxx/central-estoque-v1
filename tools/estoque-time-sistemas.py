@@ -2,7 +2,7 @@
 # ─────────────────────────────────────────────────────────────────
 # Relatório de estoque do ERP (PDF) → JSON de carga do sistema
 #
-#   python tools/estoque-time-sistemas.py <relatorio.pdf> <PREFIXO> <saida.json> [--loja=Nome] [--varejo-nos-dois | --menor-a-vista]
+#   python tools/estoque-time-sistemas.py <relatorio.pdf> <PREFIXO> <saida.json> [--loja=Nome] [--varejo-nos-dois | --menor-a-vista] [--substituir-custo]
 #
 # Exemplo (Valença, 22/09/2026):
 #   python tools/estoque-time-sistemas.py "estoque valencia.pdf" VALENCA frontend/src/valenca_estoque.json --loja=Valença
@@ -873,6 +873,11 @@ report_meta = {
     "totalWholesale": tot.get("atacado", tot.get("valor")),
     "filters": FILTROS,
     "complete": COMPLETO,
+    # --substituir-custo: o custo do relatório SUBSTITUI o que a loja já tem
+    # (em vez da regra padrão, que só preenche produto sem custo). Para
+    # relatórios de custo confiáveis, quando a loja pede para trocar o custo
+    # inteiro pela foto do ERP.
+    "replaceCost": "--substituir-custo" in sys.argv,
     "footerVerified": True,
     "generatedAt": datetime.now(PDF_TZ).isoformat(timespec="seconds"),
 }

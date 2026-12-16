@@ -30,10 +30,11 @@
 #     nova manda no custo — mas custo 0 nunca apaga um custo já conhecido.
 #   • Grava a LISTA PURA, sem o bloco "report": é esse formato que faz o botão
 #     do sistema entrar no modo "só cadastrar o que falta". Ele cria o que não
-#     existe e NUNCA mexe em saldo, preço ou cadastro de produto que já existe
-#     — a única exceção é o CUSTO: quem está sem custo recebe o custo do arquivo
-#     (custo já preenchido nunca é sobrescrito). Clicar de novo depois que a
-#     loja lançou as quantidades não zera nada.
+#     existe e NUNCA mexe em saldo ou cadastro de produto que já existe. As
+#     exceções são CUSTO e PREÇO: quem está sem custo recebe o custo do arquivo
+#     (custo já preenchido nunca é sobrescrito) e o preço do arquivo substitui
+#     o do sistema (preço 0 não apaga). Clicar de novo depois que a loja lançou
+#     as quantidades não zera nada.
 # ─────────────────────────────────────────────────────────────────
 import io, json, re, sys
 

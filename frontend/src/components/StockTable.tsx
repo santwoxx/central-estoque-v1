@@ -253,10 +253,10 @@ function ErpSyncPreviewModal({
     );
   }
   if (result.costChanges > 0) {
-    warnings.push(
-      `${result.costChanges} produto(s) estavam sem custo e recebem o custo do ERP. Custo já preenchido na ` +
-      `loja não é alterado.`
-    );
+    warnings.push(report?.replaceCost
+      ? `${result.costChanges} produto(s) terão o CUSTO SUBSTITUÍDO pelo do ERP (o custo que estava na loja é trocado).`
+      : `${result.costChanges} produto(s) estavam sem custo e recebem o custo do ERP. Custo já preenchido na ` +
+        `loja não é alterado.`);
   }
 
   return (
@@ -955,9 +955,8 @@ export default function StockTable({
   const handleInjectCentralAutocenterEstoque = () =>
     openErpSync("Central Autocenter", n => n.includes("AUTOCENTER"), erpFiles?.centralAutocenter);
 
-  // Itabuna Pneus: cadastro inicial (câmaras, protetores e rodas) SEM saldo e
-  // sem custo — arquivo sem a hora do relatório, então o botão só cadastra o
-  // que falta e nunca mexe no que já existe (ver tools/cadastro-inicial.py).
+  // Itabuna Pneus: relatório de estoque do ERP (saldo, preço e custo) embutido
+  // em erpFiles.itabuna — o botão sincroniza a loja com ele.
   const handleInjectItabunaEstoque = () =>
     openErpSync("Itabuna Pneus", n => n.includes("ITABUNA"), erpFiles?.itabuna);
 

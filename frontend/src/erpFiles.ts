@@ -3,9 +3,9 @@ import sajEstoqueData from "./saj_estoque.json";
 import autocarEstoqueData from "./autocar_estoque.json";
 import valencaEstoqueData from "./valenca_estoque.json";
 import centralAutocenterEstoqueData from "./central_autocenter_estoque.json";
-// Itabuna Pneus: cadastro inicial sem saldo (tools/cadastro-inicial.py) — lista
-// pura, sem a hora do relatório: o botão cadastra o que falta e completa o
-// custo de quem está sem custo (as tabelas de pneu do "Modelo 3" trazem custo).
+// Itabuna Pneus: relatório de estoque com custo e preço do ERP (Modelo 3),
+// gerado com --substituir-custo: o botão sincroniza a loja com este PDF e
+// SUBSTITUI saldo, preço e custo pelo que o ERP informa.
 import itabunaEstoqueData from "./itabuna_estoque.json";
 
 // Arquivos do ERP embutidos no app (gerados por tools/estoque-time-sistemas.py).

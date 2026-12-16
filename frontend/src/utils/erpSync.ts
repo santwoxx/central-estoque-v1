@@ -23,7 +23,9 @@
 // descrição, foto e observações ficam como estão: podem ter sido corrigidos à
 // mão no sistema, e o relatório não tem como saber. CUSTO só é PREENCHIDO
 // quando o produto está sem custo (0 = "não informado", ver types.ts) e o
-// arquivo traz o custo do ERP; custo já digitado nunca é sobrescrito.
+// arquivo traz o custo do ERP; custo já digitado nunca é sobrescrito — a
+// exceção é o relatório gerado com --substituir-custo (report.replaceCost),
+// em que o custo do ERP substitui o que estava na loja.
 //
 // O que ela NÃO decide sozinha (vai para "Conferir" e fica como está):
 //   • produto que não veio deste ERP (código sem o prefixo da loja): não há
@@ -48,7 +50,7 @@ import type {
   ErpSyncPreviewItem,
   ErpSyncResult
 } from "../types";
-import { mapStockDoc, reservedQuantityOf, toMillis } from "../utils";
+import { formatBRL, mapStockDoc, reservedQuantityOf, toMillis } from "../utils";
 
 // Aceita o formato novo ({ report, items }) e o antigo (a lista pura).
 export function parseErpStockFile(raw: unknown): ErpStockFile {
@@ -165,10 +167,27 @@ const plain = (v: unknown) => String(v ?? "").toUpperCase().replace(/[^A-Z0-9]/g
 // Custo: o arquivo só PREENCHE quem está sem custo. 0 é "não informado" (ver
 // costPrice em types.ts), e um custo já digitado na loja nunca é sobrescrito
 // pelo relatório — mesma regra do preço zero do ERP, que também não apaga.
-function costFill(liveCost: number, item: ErpStockFileItem | null) {
+// `replaceCost` (relatório gerado com --substituir-custo) é a exceção pedida
+// pela loja: o custo do ERP passa a valer por cima do que estava lá. Custo 0
+// no arquivo continua sendo "não informado" e nunca apaga nada.
+function costFill(liveCost: number, item: ErpStockFileItem | null, replaceCost = false) {
   const fileCost = Number(item?.costPrice) || 0;
-  const costAfter = liveCost > 0 || fileCost <= 0 ? liveCost : fileCost;
+  const costAfter = fileCost <= 0 ? liveCost : replaceCost || liveCost <= 0 ? fileCost : liveCost;
   return { costAfter, costChanged: cents(costAfter) !== cents(liveCost) };
+}
+
+// Preço: o do arquivo é o do ERP e passa a valer. Zero é "sem preço no
+// relatório", não preço zero: não apaga o preço que o sistema já tem.
+function priceFill(live: { priceCash: number; priceInstallment: number }, item: ErpStockFileItem | null) {
+  const fileCash = Number(item?.priceCash ?? item?.price) || 0;
+  const fileInstallment = Number(item?.priceInstallment ?? item?.price) || 0;
+  if (fileCash <= 0 && fileInstallment <= 0) return { priceAfter: undefined, priceChanged: false };
+  const cash = fileCash > 0 ? fileCash : live.priceCash;
+  const installment = fileInstallment > 0 ? fileInstallment : live.priceInstallment;
+  return {
+    priceAfter: { cash, installment },
+    priceChanged: cents(cash) !== cents(live.priceCash) || cents(installment) !== cents(live.priceInstallment)
+  };
 }
 
 // O prefixo do código ("SAJ" em "SAJ-910"): diz quais produtos da loja vieram
@@ -201,6 +220,7 @@ export function planErpSync(
 ): ErpSyncPlan {
   const reportMs = erpReportMillis(file.report);
   const mode: ErpSyncMode = reportMs > 0 ? "SINCRONIZAR" : "SO_CADASTRAR";
+  const replaceCost = !!file.report?.replaceCost;
   const prefix = filePrefix(file);
   const canZero = mode === "SINCRONIZAR" && !!file.report?.complete && !!prefix;
   const fromThisErp = (sku: string) => !!prefix && skuKey(sku).startsWith(`${prefix}-`);
@@ -320,9 +340,11 @@ export function planErpSync(
       );
     }
 
-    const cost = costFill(d.costPrice, item);
+    const cost = costFill(d.costPrice, item, replaceCost);
     if (cost.costChanged) {
-      notes.push("Estava sem custo no sistema — o custo do ERP foi preenchido.");
+      notes.push(d.costPrice > 0
+        ? `Custo substituído pelo do ERP (${formatBRL(d.costPrice)} → ${formatBRL(cost.costAfter)}).`
+        : "Estava sem custo no sistema — o custo do ERP foi preenchido.");
     }
 
     const quantityChanged = target !== d.quantity;
@@ -413,19 +435,31 @@ export function planErpSync(
 
     const d = docs[0];
     if (mode === "SO_CADASTRAR") {
-      // O arquivo não traz a hora do relatório, então saldo e preço ficam como
-      // estão. O custo, porém, é cadastro: quem foi criado pela carga anterior
-      // sem custo recebe agora o custo do ERP. Custo já preenchido não muda.
-      const cost = costFill(d.costPrice, item);
+      // O arquivo não traz a hora do relatório, então o SALDO fica como está.
+      // CUSTO e PREÇO, porém, são cadastro: quem foi criado pela carga anterior
+      // sem custo/sem preço recebe o que o arquivo traz. Custo já preenchido
+      // não muda, e preço 0 no arquivo não apaga o preço do sistema.
+      const cost = costFill(d.costPrice, item, replaceCost);
+      const price = priceFill(d, item);
       const notes = ["Já existe nesta loja (mesmo código) — o arquivo não traz a hora do relatório, "
-                   + "então saldo e preço não são mexidos."];
-      if (cost.costChanged) notes.push("Estava sem custo no sistema — o custo do ERP foi preenchido.");
+                   + "então o saldo não é mexido."];
+      if (cost.costChanged) notes.push(d.costPrice > 0
+        ? `Custo substituído pelo do ERP (${formatBRL(d.costPrice)} → ${formatBRL(cost.costAfter)}).`
+        : "Estava sem custo no sistema — o custo do ERP foi preenchido.");
+      if (price.priceChanged && price.priceAfter) {
+        notes.push(
+          `Preço do ERP: à vista ${formatBRL(d.priceCash)} → ${formatBRL(price.priceAfter.cash)}, ` +
+          `a prazo ${formatBRL(d.priceInstallment)} → ${formatBRL(price.priceAfter.installment)}.`
+        );
+      }
       entries.push({
         ...base,
-        action: cost.costChanged ? "ATUALIZAR" : "SEM_MUDANCA",
+        action: cost.costChanged || price.priceChanged ? "ATUALIZAR" : "SEM_MUDANCA",
         currentQuantity: d.quantity,
         targetQuantity: null,
         priceBefore: { cash: d.priceCash, installment: d.priceInstallment },
+        priceAfter: price.priceAfter,
+        priceChanged: price.priceChanged,
         costBefore: d.costPrice,
         costAfter: cost.costAfter,
         costChanged: cost.costChanged,

@@ -1062,6 +1062,10 @@ export interface ErpStockReport {
   // produto que não veio na lista pode ser zerado: um relatório tirado com
   // filtro de grupo zeraria tudo o que ficou fora do filtro.
   complete: boolean;
+  // O relatório foi gerado com --substituir-custo: o custo de cada produto do
+  // arquivo SUBSTITUI o custo que a loja já tem. Sem esta marca vale a regra
+  // padrão, mais conservadora: só preenche quem está sem custo.
+  replaceCost?: boolean;
   footerVerified?: boolean;
   generatedAt?: string;
 }
@@ -1073,12 +1077,13 @@ export interface ErpStockFile {
 
 // SINCRONIZAR: o arquivo traz a hora do relatório — saldo e preço do ERP passam
 //   a valer, produto novo é cadastrado e (relatório completo) o que sumiu zera.
-// SO_CADASTRAR: arquivo antigo, sem a hora — só entra o que falta, como antes.
+// SO_CADASTRAR: arquivo antigo, sem a hora — o saldo não é mexido; só entra o
+//   que falta e, do que já existe, atualiza custo (se vazio) e preço.
 export type ErpSyncMode = "SINCRONIZAR" | "SO_CADASTRAR";
 
 export type ErpSyncAction =
   | "CRIAR"        // não existe na loja
-  | "ATUALIZAR"    // saldo, preço e/ou custo (só quando estava sem custo) mudam
+  | "ATUALIZAR"    // saldo, preço e/ou custo (por padrão só quando estava sem custo) mudam
   | "ZERAR"        // estava na loja, não está mais no relatório
   | "SEM_MUDANCA"
   | "CONFERIR"     // o sistema não decide sozinho: fica como está e vai para a lista
@@ -1094,8 +1099,9 @@ export interface ErpSyncPreviewItem {
   targetQuantity: number | null;   // saldo que fica (null = não mexe)
   priceBefore?: { cash: number; installment: number };
   priceAfter?: { cash: number; installment: number };
-  // Custo do produto (0 = "não informado", ver costPrice em StockItem). O
-  // arquivo do ERP só PREENCHE quem está sem custo; custo digitado não muda.
+  // Custo do produto (0 = "não informado", ver costPrice em StockItem). Por
+  // padrão o arquivo do ERP só PREENCHE quem está sem custo; com
+  // report.replaceCost ele substitui o custo que já existe.
   costBefore?: number;
   costAfter?: number;
   quantityChanged: boolean;
