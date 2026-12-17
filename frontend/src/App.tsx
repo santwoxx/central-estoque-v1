@@ -135,6 +135,9 @@ const MovementReports = lazy(() => import("./components/MovementReports"));
 const ReportsCenter = lazy(() => import("./components/ReportsCenter"));
 const UsersAdmin = lazy(() => import("./components/UsersAdmin"));
 const UnifiedStock = lazy(() => import("./components/UnifiedStock"));
+// Assistente de IA local: tela própria no menu (abaixo do Painel) e também
+// aba dentro do Estoque Unificado.
+const AssistantChat = lazy(() => import("./components/AssistantChat"));
 const DashboardAnalytics = lazy(() => import("./components/DashboardAnalytics"));
 const HowToUse = lazy(() => import("./components/HowToUse"));
 const TransferOrders = lazy(() => import("./components/TransferOrders"));
@@ -174,7 +177,8 @@ import {
   Lightbulb,
   PanelLeftClose,
   PanelLeftOpen,
-  FileText
+  FileText,
+  Sparkles
 } from "lucide-react";
 import SidebarNav, { NAV_TAB_GROUP, type NavGroupId } from "./components/SidebarNav";
 import { findTransferSource, missingTransferFields, needsTransferRepair, transferredFields } from "./utils/transferValues";
@@ -543,7 +547,7 @@ export default function App() {
   const [changePasswordError, setChangePasswordError] = useState("");
 
   // Active Tab/View state
-  const [activeTab, setActiveTab] = useState<"inventory" | "unified" | "analytics" | "stock-flow" | "pdf-import" | "reports" | "relatorios" | "transfers" | "reservations" | "users-admin" | "how-to-use" | "catalogo" | "suggestions" | "price-comparison" | "size-history" | "exit-approvals">("analytics");
+  const [activeTab, setActiveTab] = useState<"inventory" | "unified" | "analytics" | "assistant" | "stock-flow" | "pdf-import" | "reports" | "relatorios" | "transfers" | "reservations" | "users-admin" | "how-to-use" | "catalogo" | "suggestions" | "price-comparison" | "size-history" | "exit-approvals">("analytics");
 
   // ── Menu lateral recolhido ──────────────────────────────────────────
   // Recolhido, o menu vira uma coluna só de ícones (72px) e devolve a largura
@@ -5356,6 +5360,9 @@ export default function App() {
   // Relatórios, Sistema. A barra do celular segue a mesma ordem.
   const navItems = ([
     { tab: "analytics", icon: TrendingUp, label: "Painel de Indicadores", short: "Painel", show: notSeller },
+    // Solto no topo, junto do Painel (fora de NAV_TAB_GROUP): é consulta, não
+    // estoque nem venda. O vendedor também usa — ele só LÊ o que já enxerga.
+    { tab: "assistant", icon: Sparkles, label: "Assistente IA", short: "IA", show: true },
     // ── Estoque ──
     { tab: "unified", icon: Warehouse, label: "Estoque Unificado", short: "Geral", show: notSeller },
     { tab: "inventory", icon: Layers, label: "Cadastros e Ajustes", short: "Cadastros", show: isOwnerOrAdmin },
@@ -5784,6 +5791,20 @@ export default function App() {
               onCreateTransfer={handleCreateTransfer}
               onCreateSuggestion={handleCreateSuggestion}
             />
+          )}
+
+          {/* Assistente IA local: mesma aba do Estoque Unificado, aberta
+              direto pelo menu. Lê o que a pessoa já enxerga (linha de atuação
+              incluída) e não escreve nada. */}
+          {activeTab === "assistant" && (
+            <div className="bg-white p-4 sm:p-6 rounded-3xl border border-slate-200 shadow-sm">
+              <AssistantChat
+                items={visibleStock}
+                movements={visibleMovements}
+                companies={companies}
+                user={user}
+              />
+            </div>
           )}
 
 
