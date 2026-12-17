@@ -12,14 +12,15 @@ volta a esperar o dia seguinte.
 
 ## O que ele salva
 
-Um arquivo por dia, organizado por mês
-(padrão: `Documentos\Central Estoque\Fechamentos\2026-09\`):
+Uma pasta por dia, com a data no nome
+(padrão: `Documentos\Central Estoque\Fechamentos\2026-12-17\`):
 
 | Arquivo | Para quê |
 |---|---|
 | `Fechamento <loja> <data>.xlsx` | A planilha para ler. Abre direto no Excel. |
 | `backup\fechamento-<loja>-<data>.json` | A cópia do dia que **restaura o estoque**: é o formato que a tela *Restaurar Backup* do sistema lê, agora também com `suppliers`/`customers` (contatos) e a lista do que faltou baixar. |
-| `backup-completo\<AAAA-MM>\backup-completo-<loja>-<data>.json` | O **backup completo do sistema** (a cada 7 dias, automático): mesmo formato do backup completo da web (v2.3) — estoque com custo, empresas, acessos, movimentos dos últimos 35 dias, transferências, baixas, sugestões, fornecedores/clientes e processos de garantia. É a cópia para reconstruir o sistema, não só o dia. |
+| `LEIA-ME.txt` | O que é cada arquivo da pasta, com o dia, o escopo e quem gerou. |
+| `backup-completo\<AAAA-MM>\backup-completo-<loja>-<data>.json` | O **backup completo do sistema** (a cada 7 dias, automático): fica FORA da pasta do dia, em `backup-completo`, porque não é do dia — é a cópia que reconstruiria o sistema inteiro. Mesmo formato do backup completo da web (v2.3) — estoque com custo, empresas, acessos, movimentos dos últimos 35 dias, transferências, baixas, sugestões, fornecedores/clientes e processos de garantia. |
 
 Abas da planilha:
 
@@ -35,6 +36,12 @@ Abas da planilha:
 | **Conferência** | Pneus cujo saldo no cadastro **não bate** com o último movimento registrado. Vazia é o resultado bom. |
 | **Fornecedores** | Todos os fornecedores cadastrados da loja no fechamento (nome, CPF/CNPJ, contato, telefone/WhatsApp, e-mail, endereço, cidade/UF, observações, situação). Inativo aparece como inativo — a planilha é o retrato, não a lista filtrada. |
 | **Clientes** | Todos os clientes cadastrados, nas mesmas colunas. No **Resumo**, as duas contagens e o aviso de contatos baixados — ou o motivo, quando a leitura falhou. |
+| **Estoque geral** | Todas as lojas numa aba só: medida, marca, modelo, código, uma coluna por filial, total, preços e valor à vista. Responde "onde tem esse pneu?" sem abrir cinco abas. |
+| **Vendas do mês** | Cada venda do mês até o dia do fechamento (o dia já está na aba Vendas): dia, hora, loja, cliente, documento, pneu, quantidade, valor e vendedor. |
+| **Resumo de vendas** | As vendas do mês por dia e por loja (quantidade de vendas, pneus e valor), com o total. |
+| **Clientes que compraram** | Quem efetivamente comprou no mês: compras, pneus, total, última compra e lojas. Diferente da aba Clientes, que é o cadastro. |
+
+Se a leitura do mês falhar (cota do Firebase, permissão), o fechamento do dia é salvo mesmo assim e as abas do mês dizem o motivo em vez de mostrar zero.
 
 O Resumo também avisa quando o **backup completo da semana** foi salvo junto.
 
@@ -43,7 +50,7 @@ o dono da loja recebe a dele. Vendedor não usa este programa.
 
 ## Como instalar (para enviar a quem vai usar)
 
-1. Baixe `Fechamento-Central-Estoque-Setup-2.3.0.exe` e abra.
+1. Baixe `Fechamento-Central-Estoque-Setup-2.4.0.exe` e abra.
 2. O Windows vai mostrar **"O Windows protegeu o computador"**. É porque o
    programa não tem assinatura digital paga — não é vírus. Clique em
    **Mais informações** → **Executar assim mesmo**.
@@ -58,8 +65,11 @@ o dono da loja recebe a dele. Vendedor não usa este programa.
 
 ## Como funciona o automático
 
-- **Às 18h** o programa lê o banco e grava a planilha do dia. Aparece uma
-  notificação do Windows com o total de vendas; tocar nela abre a pasta.
+- **Às 18h** o programa lê o banco e grava a planilha do dia na pasta com a
+  data (`2026-12-17`, por exemplo): estoque em geral, vendas do dia e do mês,
+  resumo do mês, clientes que compraram e os cadastros. Aparece uma
+  notificação do Windows com o total de vendas do dia e do mês; tocar nela
+  abre a pasta.
 - **Abre junto com o Windows**, escondido. Vem ligado (dá para desligar na
   tela do programa) e é **regravado a cada abertura**, apontando para o
   executável que está rodando. Assim, instalar uma versão nova ou mudar o

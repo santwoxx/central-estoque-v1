@@ -433,6 +433,46 @@ async function loadDay(dayKey) {
     }
   }
 
+  // MOVIMENTAÇÕES DO MÊS até o dia do fechamento — para as abas mensais da
+  // planilha (vendas do mês, resumo e clientes que compraram). Só o que falta:
+  // do dia 1º até o começo do dia já lido acima, para não pagar duas vezes
+  // pelas leituras do mesmo dia. Falha aqui NÃO derruba o fechamento: a
+  // planilha sai com as abas do mês avisando o motivo (monthError).
+  const monthStart = new Date(y, m - 1, 1, 0, 0, 0, 0);
+  const monthDocs = [];
+  let monthError = '';
+  if (monthStart.getTime() < start.getTime()) {
+    const monthStartTs = Timestamp.fromDate(monthStart);
+    const inMonthBeforeDay = (ms) => ms >= monthStart.getTime() && ms < start.getTime();
+    try {
+      const q = isGlobal()
+        ? query(movRef, where('timestamp', '>=', monthStartTs), where('timestamp', '<', startTs), orderBy('timestamp', 'desc'))
+        : query(
+            movRef,
+            where('companyId', '==', session.companyId),
+            where('timestamp', '>=', monthStartTs),
+            where('timestamp', '<', startTs),
+            orderBy('timestamp', 'desc')
+          );
+      const snap = await getDocs(q);
+      snap.forEach((s) => monthDocs.push({ id: s.id, ...s.data() }));
+    } catch (err) {
+      if (err && err.code === 'failed-precondition' && !isGlobal()) {
+        try {
+          const snap = await getDocs(query(movRef, where('companyId', '==', session.companyId)));
+          snap.forEach((s) => {
+            const data = s.data();
+            if (inMonthBeforeDay(toMillis(data.timestamp))) monthDocs.push({ id: s.id, ...data });
+          });
+        } catch (err2) {
+          monthError = friendlyError(err2);
+        }
+      } else {
+        monthError = friendlyError(err);
+      }
+    }
+  }
+
   // TRANSFERÊNCIAS que andaram no dia. Para o administrador, recorte por data
   // no servidor (antes lia a coleção inteira). Para a loja, as três consultas
   // que as regras liberam: o que sai, o que chega e o que os vendedores dela
@@ -483,7 +523,7 @@ async function loadDay(dayKey) {
   // o estoque): no dia recuperado eles são os do momento da recuperação.
   const parties = await loadParties();
 
-  return { stockDocs, movementDocs, transferDocs, pendingDocs, parties };
+  return { stockDocs, movementDocs, transferDocs, pendingDocs, parties, monthDocs, monthError };
 }
 
 // Converte o que veio do banco em dados simples para o processo principal:
@@ -498,6 +538,55 @@ function serialize(dayKey, catchUp, raw) {
       model: i.model || '',
       quantity: Number(i.quantity) || 0
     }));
+
+  // Um movimento do banco → o formato simples que o processo principal lê.
+  // Usado no dia E no mês (as abas mensais), para os dois nunca divergirem.
+  const serializeMovement = (m) => ({
+    id: m.id,
+    when: toMillis(m.timestamp),
+    companyId: m.companyId || '',
+    companyName: m.companyName || '',
+    type: m.type || '',
+    operationId: m.operationId || '',
+    operationReason: m.operationReason || '',
+    reason: m.reason || '',
+    sku: m.sku || '',
+    size: m.size || '',
+    brand: m.brand || '',
+    model: m.model || '',
+    quantity: Number(m.quantity) || 0,
+    balanceAfter: typeof m.balanceAfter === 'number' ? m.balanceAfter : undefined,
+    partyName: m.partyName || m.clientName || '',
+    partyDoc: m.partyDoc || m.clientDoc || '',
+    docNumber: m.docNumber || '',
+    vehiclePlate: m.vehiclePlate || m.clientVehicle || '',
+    unitPrice: Number(m.unitPrice ?? m.priceUnit) || 0,
+    totalAmount: Number(m.totalAmount) || 0,
+    // Avaria/garantia do lançamento (utils/occurrences.ts na web): vai
+    // para a planilha e para o JSON do dia, não só para a tela.
+    damageType: m.damageType || '',
+    damageDisposition: m.damageDisposition || '',
+    damageResponsible: m.damageResponsible || '',
+    warrantyProtocol: m.warrantyProtocol || '',
+    warrantySupplier: m.warrantySupplier || '',
+    warrantyStatus: m.warrantyStatus || '',
+    warrantyOutcome: m.warrantyOutcome || '',
+    userEmail: m.userEmail || '',
+    requestedByName: m.requestedByName || '',
+    approvedByName: m.approvedByName || '',
+    stockItemId: m.stockItemId || '',
+    reversalOf: m.reversalOf || ''
+  });
+
+  // O mês é o já lido antes do dia + o dia (sem repetir documento).
+  // Se a leitura do mês falhou, vai VAZIO: é melhor a aba do mês dizer
+  // "não foi possível baixar" do que mostrar só as vendas de hoje como se
+  // fossem o mês inteiro. O aviso do motivo vai em monthError.
+  const monthError = raw.monthError || '';
+  const monthById = new Map();
+  if (!monthError) {
+    for (const m of [...(raw.monthDocs || []), ...raw.movementDocs]) monthById.set(m.id, m);
+  }
 
   return {
     day: dayKey,
@@ -540,39 +629,11 @@ function serialize(dayKey, catchUp, raw) {
       companyName: s.companyName || ''
     })),
 
-    movements: raw.movementDocs.map((m) => ({
-      when: toMillis(m.timestamp),
-      companyId: m.companyId || '',
-      companyName: m.companyName || '',
-      type: m.type || '',
-      operationReason: m.operationReason || '',
-      reason: m.reason || '',
-      sku: m.sku || '',
-      size: m.size || '',
-      brand: m.brand || '',
-      model: m.model || '',
-      quantity: Number(m.quantity) || 0,
-      balanceAfter: typeof m.balanceAfter === 'number' ? m.balanceAfter : undefined,
-      partyName: m.partyName || m.clientName || '',
-      partyDoc: m.partyDoc || m.clientDoc || '',
-      docNumber: m.docNumber || '',
-      vehiclePlate: m.vehiclePlate || m.clientVehicle || '',
-      unitPrice: Number(m.unitPrice ?? m.priceUnit) || 0,
-      totalAmount: Number(m.totalAmount) || 0,
-      // Avaria/garantia do lançamento (utils/occurrences.ts na web): vai
-      // para a planilha e para o JSON do dia, não só para a tela.
-      damageType: m.damageType || '',
-      damageDisposition: m.damageDisposition || '',
-      damageResponsible: m.damageResponsible || '',
-      warrantyProtocol: m.warrantyProtocol || '',
-      warrantySupplier: m.warrantySupplier || '',
-      warrantyStatus: m.warrantyStatus || '',
-      warrantyOutcome: m.warrantyOutcome || '',
-      userEmail: m.userEmail || '',
-      requestedByName: m.requestedByName || '',
-      approvedByName: m.approvedByName || '',
-      stockItemId: m.stockItemId || ''
-    })),
+    movements: raw.movementDocs.map(serializeMovement),
+    // O mês inteiro até o dia do fechamento (inclui o dia). Vazio quando a
+    // leitura do mês falhou — e aí monthError diz o motivo na planilha.
+    monthMovements: Array.from(monthById.values()).map(serializeMovement),
+    monthError,
 
     transfers: raw.transferDocs.map((t) => ({
       id: t.id,
@@ -839,7 +900,7 @@ function renderAutoCard(autostart, hour) {
     ? `Todo dia às ${hour}h a planilha é salva sozinha`
     : `Às ${hour}h só salva se o programa estiver aberto`;
   $('auto-text').textContent = autostart
-    ? 'Mesmo com esta janela fechada — o programa fica na bandeja, perto do relógio. Se o computador estiver desligado às 18h, o dia é recuperado na próxima vez que ligar. Todo fechamento baixa também os fornecedores e clientes cadastrados, e a cada 7 dias o programa salva ainda o backup completo do sistema (stock, movimentos recentes, acessos e contatos) na pasta backup-completo.'
+    ? 'Mesmo com esta janela fechada — o programa fica na bandeja, perto do relógio. Se o computador estiver desligado às 18h, o dia é recuperado na próxima vez que ligar. Todo fechamento baixa o estoque em geral, as vendas do dia e do mês, os clientes que compraram e os fornecedores/clientes cadastrados, numa pasta com a data do dia; e a cada 7 dias o programa salva ainda o backup completo do sistema (stock, movimentos recentes, acessos e contatos) na pasta backup-completo.'
     : 'Marque "Abrir junto com o Windows" abaixo. Sem isso, se o computador reiniciar, o programa não estará rodando na hora do fechamento.';
 }
 
@@ -872,6 +933,10 @@ async function handleSaveNow() {
           `<b>${escapeHtml(s.fileName)}</b>. Feche o Excel para o próximo salvamento substituir o arquivo do dia.<br>`
         : '') +
       `Fechamento salvo: ${s.sales} venda(s), ${brl(s.salesValue)}` +
+        (s.monthSales ? ` · mês: ${s.monthSales} venda(s), ${brl(s.monthSalesValue)}` : '') +
+        (s.monthError
+          ? `<br><b>Atenção:</b> as vendas do mês não foram baixadas — ${escapeHtml(s.monthError)} A planilha do dia foi salva mesmo assim.`
+          : '') +
         (s.partiesError
           ? `<br><b>Atenção:</b> fornecedores/clientes não foram baixados hoje — ${escapeHtml(s.partiesError)} Publique as regras do banco e salve de novo.`
           : ` · ${s.suppliers || 0} fornecedor(es) e ${s.customers || 0} cliente(s) baixados`) +

@@ -108,3 +108,15 @@ O lançamento continua sendo a operação de **Entradas e Saídas**, agora com c
 Em **Cadastros e Ajustes → Avarias e Garantias** fica o acompanhamento: avarias lançadas (com filtro de período), processos de garantia com status que anda (aberto → enviado → aprovado/negado → creditado/encerrado) e exportação CSV. O processo mora em `warranty_cases/{loja__protocolo}` — a saída em garantia abre o caso e o retorno atualiza o mesmo documento; o movimento guarda a fotografia do lançamento. Entram no backup completo da web e no do executável, com restauração aditiva como os contatos.
 
 **As regras precisam estar publicadas** também com o bloco `match /warranty_cases/{caseId}` de `firestore.rules`.
+
+## Assistente IA local (Estoque Unificado)
+
+Na aba **Assistente IA** do Estoque Unificado, dá para perguntar em português sobre o que está na tela e pedir planilhas:
+
+- "Quantas vendas fiz hoje?", "Vendas do mês por loja", "Quanto tem em estoque na Itabuna?", "Produtos mais vendidos do mês", "Clientes que mais compraram", "Estoque crítico".
+- Entende períodos (hoje, ontem, semana, mês, mês passado, últimos 30 dias, uma data como 17/12) e lojas pelo nome.
+- "Gerar planilha de vendas do mês" / "Gerar planilha do estoque" / "Relatório de clientes" baixam um CSV que abre no Excel (com BOM e `;`, como as outras exportações do sistema).
+
+Como funciona (`frontend/src/utils/assistant.ts`): o assistente embutido lê a pergunta, calcula com os dados reais do sistema e responde só o que conseguiu calcular — número inventado é pior que número nenhum. Ele ignora vendas estornadas, separa venda por operação (uma venda com vários pneus é uma venda) e avisa quando o período pedido é mais antigo que o histórico carregado na tela.
+
+**Modelo de linguagem local (opcional)**: em "Modelo local", dá para ligar o [Ollama](https://ollama.com) que roda na própria máquina (`http://localhost:11434`). Ele cobre as perguntas livres; as perguntas de número continuam respondidas pela conta exata do sistema, e o modelo recebe esses números como contexto. Nada sai do computador. Se o navegador recusar a conexão (CORS), abra o Ollama com `OLLAMA_ORIGINS` liberando a origem do sistema (ou `*`). Sem Ollama, a aba funciona inteira, menos a conversa livre.

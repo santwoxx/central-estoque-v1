@@ -26,6 +26,14 @@ const { writeClosing, writeFullBackup } = require('./dailyBackup');
 //     o BACKUP COMPLETO do sistema (formato 2.2 da web, restaurável pela
 //     tela Restaurar) para a pasta backup-completo — ninguém precisa
 //     lembrar de clicar. O botão "Baixar o backup completo agora" força.
+//
+// O que mudou na versão 2.4 (relatórios do dia e do mês na mesma pasta):
+//   • uma pasta POR DIA (AAAA-MM-DD) em vez de uma por mês: a data fica no
+//     nome da pasta, e a planilha, o JSON restaurável e um LEIA-ME.txt
+//     ficam juntos dentro dela;
+//   • a planilha ganhou o ESTOQUE EM GERAL (todas as lojas numa aba), as
+//     VENDAS DO MÊS, o RESUMO DE VENDAS do mês (por dia e por loja) e os
+//     CLIENTES QUE COMPRARAM — o mês é lido uma vez por fechamento.
 // ─────────────────────────────────────────────────────────────────
 
 const CLOSE_HOUR = 18;
@@ -414,6 +422,8 @@ function start() {
           ? 'A planilha do dia estava aberta no Excel, então salvei uma cópia com o horário no nome. '
           : '') +
           `${s.sales} venda(s) · ${brl(s.salesValue)}` +
+          (s.monthSales ? ` · mês: ${s.monthSales} venda(s) · ${brl(s.monthSalesValue)}` : '') +
+          (s.monthError ? ' · ATENÇÃO: vendas do mês não baixadas' : '') +
           (s.pending ? ` · ${s.pending} baixa(s) esperando aprovação` : '') +
           (s.divergences ? ` · ATENÇÃO: ${s.divergences} divergência(s) de saldo` : '') +
           (s.partiesError ? ' · ATENÇÃO: fornecedores/clientes não baixados — falta publicar as regras do banco' : '') +

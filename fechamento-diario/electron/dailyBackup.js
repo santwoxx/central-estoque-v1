@@ -8,15 +8,26 @@ const path = require('path');
 // esta é a parte que mexe no disco do usuário e monta a planilha, então ela
 // pode (e deve) ser testada com `node` antes de virar instalador.
 //
-// O QUE SAI, por dia:
-//   <pasta>/<AAAA-MM>/Fechamento <escopo> <AAAA-MM-DD>.xlsx  — para ler
-//   <pasta>/<AAAA-MM>/backup/fechamento-<escopo>-<AAAA-MM-DD>.json — para restaurar
+// O QUE SAI, por dia, DENTRO DA PASTA DO DIA:
+//   <pasta>/<AAAA-MM-DD>/Fechamento <escopo> <AAAA-MM-DD>.xlsx  — para ler
+//   <pasta>/<AAAA-MM-DD>/backup/fechamento-<escopo>-<AAAA-MM-DD>.json — para restaurar
+//   <pasta>/<AAAA-MM-DD>/LEIA-ME.txt                          — o que é cada arquivo
+//
+// A pasta é a DATA do fechamento (antes era o mês): cada dia tem a sua, então
+// achar o dia de uma queda do sistema é abrir uma pasta só, e uma cópia nunca
+// sobrescreve a de outro dia.
 //
 // E, a cada 7 dias (configurado no main.js), o BACKUP COMPLETO do sistema:
 //   <pasta>/backup-completo/<AAAA-MM>/backup-completo-<escopo>-<AAAA-MM-DD>.json
-// no mesmo formato do backup completo da web (backupVersion 2.2), incluindo
+// no mesmo formato do backup completo da web (backupVersion 2.3), incluindo
 // os cadastros de fornecedores e clientes — é a cópia de segurança que
 // restaura o sistema inteiro, não só o estoque do dia. Ver writeFullBackup.
+//
+// A PLANILHA DO DIA agora leva também o que o dono pede no fim do dia: o
+// ESTOQUE EM GERAL (todas as lojas numa aba), as VENDAS DO MÊS (as do dia já
+// estavam na aba Vendas), o RESUMO DE VENDAS do mês (por dia e por loja) e os
+// CLIENTES QUE COMPRARAM. O mês vem no mesmo fechamento porque é a hora em que
+// o programa já está acordado e logado.
 //
 // ANTES eram quatro CSVs soltos numa pasta por dia. Uma planilha com abas é o
 // que o dono abre no fim do dia; o JSON continua existindo porque é o formato
@@ -255,8 +266,33 @@ async function buildWorkbook(data) {
     .slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR'));
   const customers = (Array.isArray(data.customers) ? data.customers : [])
     .slice().sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'pt-BR'));
-  const sales = movements.filter(isSale);
+  // ── Vendas do mês até o dia do fechamento ──
+  // A lista de movimentos do mês vem da tela (renderer/app.js). Ela pode
+  // faltar (leitura recusada, cota do Firebase) e aí o fechamento NÃO morre:
+  // as abas do mês saem dizendo o motivo, em vez de um zero que parece
+  // "não vendeu nada".
+  const monthMovements = (Array.isArray(data.monthMovements) ? data.monthMovements : [])
+    .slice()
+    .sort((a, b) => num(a.when) - num(b.when));
+  const monthError = data.monthError || '';
+
+  // Estorno: venda desfeita não conta, nem no dia nem no mês. A linha do
+  // estorno aponta para a operação estornada (reversalOf = operationId).
+  const reversedOps = new Set();
+  for (const m of movements) if (m.reversalOf) reversedOps.add(m.reversalOf);
+  for (const m of monthMovements) if (m.reversalOf) reversedOps.add(m.reversalOf);
+  const notReversed = (m) => !m.reversalOf && !(m.operationId && reversedOps.has(m.operationId));
+
+  const sales = movements.filter((m) => isSale(m) && notReversed(m));
+  const monthSales = monthMovements.filter((m) => isSale(m) && notReversed(m));
   const divergences = data.catchUp ? [] : computeDivergences(stock, movements);
+
+  // Uma operação pode ter várias linhas (vários pneus na mesma venda): a
+  // contagem de "vendas" é por operação, como na notificação do dia.
+  const opKeyOf = (m) => m.operationId || `solo:${m.id || `${m.sku}|${m.when}|${m.quantity}`}`;
+  const monthOps = new Set(monthSales.map(opKeyOf));
+  const monthUnits = monthSales.reduce((a, m) => a + Math.abs(num(m.quantity)), 0);
+  const monthValue = monthSales.reduce((a, m) => a + moneyOf(m), 0);
 
   // ── Resumo, por loja ──
   const companyNames = new Set();
@@ -269,7 +305,7 @@ async function buildWorkbook(data) {
     .map((name) => {
       const mv = movements.filter((m) => (m.companyName || '—') === name);
       const st = stock.filter((s) => (s.companyName || '—') === name);
-      const sl = mv.filter(isSale);
+      const sl = mv.filter((m) => isSale(m) && notReversed(m));
       const units = st.reduce((a, s) => a + num(s.quantity), 0);
       const reserved = st.reduce((a, s) => a + num(s.reserved), 0);
       return {
@@ -543,7 +579,7 @@ async function buildWorkbook(data) {
   //
   // Loja que aparece no dia mas terminou sem nenhum produto também ganha a aba,
   // dizendo isso — um estoque que zerou é informação, não ausência de dado.
-  const usedSheetNames = new Set(['resumo', 'vendas', 'saídas por medida', 'movimentações', 'transferências', 'baixas pendentes', 'conferência', 'fornecedores', 'clientes']);
+  const usedSheetNames = new Set(['resumo', 'vendas', 'saídas por medida', 'movimentações', 'transferências', 'baixas pendentes', 'conferência', 'fornecedores', 'clientes', 'estoque geral', 'vendas do mês', 'resumo de vendas', 'clientes que compraram']);
   const stockCompanies = Array.from(companyNames).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   for (const company of stockCompanies) {
     const items = stock
@@ -784,7 +820,282 @@ async function buildWorkbook(data) {
       : 'Nenhum cliente cadastrado nesta loja ainda — cadastre em Cadastros e Ajustes no sistema.'
   });
 
-  return { wb, stats: { sales: sales.length, salesUnits: sum('salesUnits'), salesValue: sum('salesValue'), divergences: divergences.length, pending: pending.length, stock: stock.length, movements: movements.length, suppliers: suppliers.length, customers: customers.length, partiesError: data.partiesError || '' } };
+  // ── Estoque geral (todas as lojas numa aba) ──
+  // A planilha já tem uma aba por loja; esta é a visão de cima, produto a
+  // produto, com uma coluna por filial e o total. É a que responde "onde tem
+  // esse pneu?" sem abrir cinco abas.
+  const geralBySku = new Map();
+  for (const s of stock) {
+    const key = s.sku || `${s.brand || ''}|${s.model || ''}|${s.size || ''}`;
+    let row = geralBySku.get(key);
+    if (!row) {
+      row = {
+        size: s.size || '',
+        brand: s.brand || '',
+        model: s.model || '',
+        sku: s.sku || '',
+        per: {},
+        total: 0,
+        cash: num(s.priceCash),
+        inst: num(s.priceInstallment)
+      };
+      geralBySku.set(key, row);
+    }
+    const company = s.companyName || '—';
+    row.per[company] = (row.per[company] || 0) + num(s.quantity);
+    row.total += num(s.quantity);
+    if (!row.cash) row.cash = num(s.priceCash);
+    if (!row.inst) row.inst = num(s.priceInstallment);
+  }
+  const geralRows = Array.from(geralBySku.values()).sort(
+    (a, b) => compareTireSize(a.size, b.size) || a.sku.localeCompare(b.sku)
+  );
+  const geralColumns = [
+    { header: 'MEDIDA', key: 'size', width: 14 },
+    { header: 'MARCA', key: 'brand', width: 14 },
+    { header: 'MODELO', key: 'model', width: 24 },
+    { header: 'CÓDIGO', key: 'sku', width: 20 },
+    ...stockCompanies.map((name, i) => ({ header: name.slice(0, 20), key: `company${i}`, width: 11 })),
+    { header: 'TOTAL', key: 'total', width: 8 },
+    { header: 'À VISTA', key: 'cash', width: 12, fmt: MONEY },
+    { header: 'A PRAZO', key: 'inst', width: 12, fmt: MONEY },
+    { header: 'VALOR À VISTA', key: 'value', width: 14, fmt: MONEY }
+  ];
+  const geralData = geralRows.map((r) => {
+    const out = {
+      size: r.size,
+      brand: r.brand,
+      model: r.model,
+      sku: r.sku,
+      total: r.total,
+      cash: r.cash,
+      inst: r.inst,
+      value: r.total * r.cash
+    };
+    stockCompanies.forEach((name, i) => {
+      out[`company${i}`] = r.per[name] || 0;
+    });
+    return out;
+  });
+  const geralTotals = geralData.length
+    ? {
+        size: 'TOTAL',
+        model: `${geralData.length} produto(s)`,
+        total: geralData.reduce((a, r) => a + num(r.total), 0),
+        value: geralData.reduce((a, r) => a + num(r.value), 0),
+        ...Object.fromEntries(stockCompanies.map((_, i) => [`company${i}`, geralData.reduce((a, r) => a + num(r[`company${i}`]), 0)]))
+      }
+    : null;
+  addTable(wb, 'Estoque geral', geralColumns, geralData, {
+    emptyText: 'Nenhum produto no estoque.',
+    totals: geralTotals
+  });
+
+  // ── Vendas do mês (detalhe) ──
+  // O mês até o dia do fechamento, não só o dia: é o número que o dono olha
+  // quando pergunta "como está o mês?".
+  addTable(
+    wb,
+    'Vendas do mês',
+    [
+      { header: 'DIA', key: 'day', width: 11 },
+      { header: 'HORA', key: 'when', width: 8, fmt: HOUR },
+      { header: 'EMPRESA', key: 'company', width: 22 },
+      { header: 'CLIENTE', key: 'party', width: 24 },
+      { header: 'CPF/CNPJ', key: 'partyDoc', width: 16 },
+      { header: 'DOCUMENTO', key: 'doc', width: 12 },
+      { header: 'CÓDIGO', key: 'sku', width: 18 },
+      { header: 'MEDIDA', key: 'size', width: 12 },
+      { header: 'MARCA / MODELO', key: 'desc', width: 26 },
+      { header: 'QTD', key: 'qty', width: 6 },
+      { header: 'VALOR UNIT', key: 'unit', width: 12, fmt: MONEY },
+      { header: 'TOTAL', key: 'total', width: 13, fmt: MONEY },
+      { header: 'VENDEDOR', key: 'seller', width: 18 }
+    ],
+    monthSales.map((m) => {
+      const d = new Date(num(m.when));
+      return {
+        day: d.toLocaleDateString('pt-BR'),
+        when: excelLocal(m.when),
+        company: m.companyName || '',
+        party: m.partyName || '',
+        partyDoc: m.partyDoc || '',
+        doc: m.docNumber || '',
+        sku: m.sku || '',
+        size: m.size || '',
+        desc: `${m.brand || ''} ${m.model || ''}`.trim(),
+        qty: Math.abs(num(m.quantity)),
+        unit: num(m.unitPrice),
+        total: moneyOf(m),
+        seller: m.requestedByName || m.userEmail || ''
+      };
+    }),
+    {
+      emptyText: monthError
+        ? `Não foi possível baixar as vendas do mês: ${monthError}`
+        : 'Nenhuma venda registrada neste mês até este dia.',
+      totals: monthSales.length
+        ? { day: 'TOTAL', company: `${monthOps.size} venda(s)`, qty: monthUnits, total: monthValue }
+        : null
+    }
+  );
+
+  // ── Resumo de vendas do mês (por dia e por loja) ──
+  // Feito à mão (e não com addTable) porque são DUAS tabelas na mesma aba, e
+  // addTable cria uma aba por chamada.
+  const wsMes = wb.addWorksheet('Resumo de vendas', { views: [{ showGridLines: false }] });
+  wsMes.getColumn(1).width = 26;
+  for (let c = 2; c <= 5; c++) wsMes.getColumn(c).width = 14;
+  const dayOfClosing = data.day || '';
+  const [yy, mm] = dayOfClosing.split('-').map(Number);
+  const monthName = yy && mm
+    ? new Date(yy, mm - 1, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })
+    : '';
+
+  const titleMes = wsMes.addRow([`Vendas do mês ${monthName}`]);
+  titleMes.font = { bold: true, size: 16 };
+  wsMes.addRow([`${data.scopeLabel || ''} · até ${data.dayLabel || dayOfClosing}`]).font = { color: { argb: 'FF475569' } };
+  if (monthError) {
+    const warn = wsMes.addRow([`Não foi possível baixar as vendas do mês: ${monthError}`]);
+    warn.font = { bold: true, color: { argb: 'FF92400E' } };
+    warn.fill = WARN_FILL;
+  }
+  wsMes.addRow([]);
+
+  const keyOf = (ms) => {
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const byDay = new Map();
+  for (const m of monthSales) {
+    const key = keyOf(num(m.when));
+    const cur = byDay.get(key) || { ops: new Set(), units: 0, value: 0 };
+    cur.ops.add(opKeyOf(m));
+    cur.units += Math.abs(num(m.quantity));
+    cur.value += moneyOf(m);
+    byDay.set(key, cur);
+  }
+  const dayRows = Array.from(byDay.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  const tableHead = (label) => {
+    const h = wsMes.addRow(label);
+    h.font = HEADER_FONT;
+    h.fill = HEADER_FILL;
+  };
+  wsMes.addRow(['Por dia']).font = { bold: true, size: 12 };
+  tableHead(['Dia', 'Vendas', 'Pneus', 'Valor']);
+  if (dayRows.length === 0) {
+    wsMes.addRow(['Nenhuma venda no mês até este dia.']).font = { italic: true, color: { argb: 'FF64748B' } };
+  } else {
+    for (const [key, v] of dayRows) {
+      const row = wsMes.addRow([key.split('-').reverse().join('/'), v.ops.size, v.units, v.value]);
+      row.getCell(4).numFmt = MONEY;
+    }
+    const t = wsMes.addRow(['TOTAL DO MÊS', monthOps.size, monthUnits, monthValue]);
+    t.font = { bold: true };
+    t.fill = TOTAL_FILL;
+    t.getCell(4).numFmt = MONEY;
+  }
+
+  wsMes.addRow([]);
+  wsMes.addRow(['Por loja']).font = { bold: true, size: 12 };
+  tableHead(['Empresa', 'Vendas', 'Pneus', 'Valor']);
+  const byStoreMonth = new Map();
+  for (const m of monthSales) {
+    const company = m.companyName || '—';
+    const cur = byStoreMonth.get(company) || { ops: new Set(), units: 0, value: 0 };
+    cur.ops.add(opKeyOf(m));
+    cur.units += Math.abs(num(m.quantity));
+    cur.value += moneyOf(m);
+    byStoreMonth.set(company, cur);
+  }
+  if (byStoreMonth.size === 0) {
+    wsMes.addRow(['Nenhuma venda no mês até este dia.']).font = { italic: true, color: { argb: 'FF64748B' } };
+  } else {
+    for (const [company, v] of Array.from(byStoreMonth.entries()).sort((a, b) => b[1].value - a[1].value)) {
+      const row = wsMes.addRow([company, v.ops.size, v.units, v.value]);
+      row.getCell(4).numFmt = MONEY;
+    }
+    const t = wsMes.addRow(['TOTAL DO MÊS', monthOps.size, monthUnits, monthValue]);
+    t.font = { bold: true };
+    t.fill = TOTAL_FILL;
+    t.getCell(4).numFmt = MONEY;
+  }
+
+  // ── Clientes que compraram (no mês) ──
+  // Não é o cadastro (esse já está na aba Clientes): é quem efetivamente comprou,
+  // quanto levou e quanto gastou — a lista para cobrar retorno e oferecer reposição.
+  const boughtByClient = new Map();
+  for (const m of monthSales) {
+    const key = String(m.partyDoc || m.partyName || '').toUpperCase();
+    if (!key) continue;
+    const cur = boughtByClient.get(key) || {
+      name: m.partyName || '—',
+      doc: m.partyDoc || '',
+      ops: new Set(),
+      units: 0,
+      value: 0,
+      lastWhen: 0,
+      stores: new Set()
+    };
+    cur.ops.add(opKeyOf(m));
+    cur.units += Math.abs(num(m.quantity));
+    cur.value += moneyOf(m);
+    cur.lastWhen = Math.max(cur.lastWhen, num(m.when));
+    if (m.companyName) cur.stores.add(m.companyName);
+    if ((!cur.name || cur.name === '—') && m.partyName) cur.name = m.partyName;
+    if (!cur.doc && m.partyDoc) cur.doc = m.partyDoc;
+    boughtByClient.set(key, cur);
+  }
+  addTable(
+    wb,
+    'Clientes que compraram',
+    [
+      { header: 'CLIENTE', key: 'name', width: 30 },
+      { header: 'CPF/CNPJ', key: 'doc', width: 18 },
+      { header: 'COMPRAS', key: 'ops', width: 10 },
+      { header: 'PNEUS', key: 'units', width: 9 },
+      { header: 'TOTAL', key: 'value', width: 14, fmt: MONEY },
+      { header: 'ÚLTIMA COMPRA', key: 'lastWhen', width: 18, fmt: DATETIME },
+      { header: 'LOJAS', key: 'stores', width: 30 }
+    ],
+    Array.from(boughtByClient.values())
+      .sort((a, b) => b.value - a.value)
+      .map((c) => ({
+        name: c.name,
+        doc: c.doc,
+        ops: c.ops.size,
+        units: c.units,
+        value: c.value,
+        lastWhen: excelLocal(c.lastWhen),
+        stores: Array.from(c.stores).join(', ')
+      })),
+    {
+      emptyText: monthError
+        ? `Não foi possível baixar as vendas do mês: ${monthError}`
+        : 'Nenhuma venda com cliente identificado neste mês até este dia.'
+    }
+  );
+
+  return {
+    wb,
+    stats: {
+      sales: sales.length,
+      salesUnits: sum('salesUnits'),
+      salesValue: sum('salesValue'),
+      divergences: divergences.length,
+      pending: pending.length,
+      stock: stock.length,
+      movements: movements.length,
+      suppliers: suppliers.length,
+      customers: customers.length,
+      partiesError: data.partiesError || '',
+      monthSales: monthOps.size,
+      monthSalesUnits: monthUnits,
+      monthSalesValue: monthValue,
+      monthCustomers: boughtByClient.size,
+      monthError
+    }
+  };
 }
 
 // Grava a planilha e o JSON do dia. Devolve onde gravou e o resumo para a
@@ -795,13 +1106,15 @@ async function writeClosing({ baseFolder, data }) {
   if (!day) throw new Error('Data do fechamento inválida.');
 
   const scope = safeName(data.scopeLabel || 'loja');
-  const monthFolder = path.join(baseFolder, day.slice(0, 7));
-  const backupFolder = path.join(monthFolder, 'backup');
+  // Uma pasta por DIA (AAAA-MM-DD): a data fica no nome da pasta, não só no
+  // dos arquivos. Achar o fechamento de um dia é abrir uma pasta só.
+  const dayFolder = path.join(baseFolder, day);
+  const backupFolder = path.join(dayFolder, 'backup');
   fs.mkdirSync(backupFolder, { recursive: true });
 
   const { wb, stats } = await buildWorkbook(data);
   const xlsxName = safeName(`Fechamento ${scope} ${day}.xlsx`);
-  const xlsxPath = path.join(monthFolder, xlsxName);
+  const xlsxPath = path.join(dayFolder, xlsxName);
   // ── Planilha do dia aberta no Excel ──────────────────────────────
   // O Excel trava o arquivo que está aberto, e o Windows não deixa ninguém
   // gravar por cima. Antes isso virava "EBUSY: resource busy or locked" na tela
@@ -817,7 +1130,7 @@ async function writeClosing({ baseFolder, data }) {
     if (!err || (err.code !== 'EBUSY' && err.code !== 'EPERM' && err.code !== 'EACCES')) throw err;
     const now = new Date();
     const stamp = `${String(now.getHours()).padStart(2, '0')}h${String(now.getMinutes()).padStart(2, '0')}`;
-    finalPath = path.join(monthFolder, safeName(`Fechamento ${scope} ${day} - salvo ${stamp}.xlsx`));
+    finalPath = path.join(dayFolder, safeName(`Fechamento ${scope} ${day} - salvo ${stamp}.xlsx`));
     try {
       await wb.xlsx.writeFile(finalPath);
       lockedFallback = true;
@@ -861,7 +1174,33 @@ async function writeClosing({ baseFolder, data }) {
     'utf8'
   );
 
-  return { folder: monthFolder, file: finalPath, stats: { ...stats, lockedFallback, fileName: path.basename(finalPath) } };
+  // Bilhete dentro da pasta do dia: daqui a três meses, quem abrir a pasta
+  // sabe o que é cada arquivo sem perguntar a ninguém.
+  const readme = [
+    'FECHAMENTO CENTRAL ESTOQUE',
+    '',
+    `Dia do fechamento: ${day}`,
+    `Loja/escopo: ${data.scopeLabel || ''}`,
+    `Gerado em: ${data.generatedLabel || ''}`,
+    `Gerado por: ${data.generatedBy || ''}${data.catchUp ? ' (dia recuperado depois)' : ''}`,
+    '',
+    'O que tem nesta pasta:',
+    `- ${path.basename(finalPath)}`,
+    '  A planilha do dia para ler no Excel: Resumo, Vendas, Vendas do mês,',
+    '  Resumo de vendas, Estoque geral, Estoque de cada loja, Movimentações,',
+    '  Transferências, Baixas pendentes, Conferência, Fornecedores e Clientes.',
+    `- backup\\${jsonName}`,
+    '  A cópia do dia que a tela "Restaurar Backup" do sistema lê (estoque,',
+    '  movimentos do dia, transferências, baixas, fornecedores e clientes).',
+    '- LEIA-ME.txt',
+    '  Este arquivo.',
+    '',
+    'O backup COMPLETO do sistema (a cada 7 dias) fica na pasta backup-completo,',
+    'ao lado desta, porque ele não é do dia: ele restaura o sistema inteiro.'
+  ].join('\r\n');
+  fs.writeFileSync(path.join(dayFolder, 'LEIA-ME.txt'), readme, 'utf8');
+
+  return { folder: dayFolder, file: finalPath, stats: { ...stats, lockedFallback, fileName: path.basename(finalPath) } };
 }
 
 // ── Backup completo automático ──────────────────────────────────

@@ -2,9 +2,10 @@ import React, { useState, useMemo, useDeferredValue } from "react";
 import { StockItem, Company, StockFlowType, StockFlowPayload, StockFlowResult, MovementLog } from "../types";
 import {
   Search, Plus, Minus, Building2, X, Loader2, Share2, Check, Printer, Image as ImageIcon,
-  PackagePlus, PackageMinus, AlertTriangle, CheckCircle2, ArrowRight, ArrowRightLeft, Lock, Tag, Info
+  PackagePlus, PackageMinus, AlertTriangle, CheckCircle2, ArrowRight, ArrowRightLeft, Lock, Tag, Info, Sparkles
 } from "lucide-react";
 import TireDetail from "./TireDetail";
+import AssistantChat from "./AssistantChat";
 import { isCostStaff } from "../utils/privateCosts";
 import { activePromo, availableQuantity, compareTireSize, compareTireSizeDesc, formatBRL, isLowStock, matchesTireSize, parsePriceInput, promoUntilLabel, QUICK_QTY, reservedQuantityOf, saleCashPrice, STOCK_FLOW_REASONS, toMillis } from "../utils";
 import { useToday } from "../hooks/useToday";
@@ -119,10 +120,12 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
   const isAdmin = user.role === "admin";
   const isVendedor = user.role === "vendedor";
 
-  // Aba da tela: a planilha de estoque ou a gestão de promoções. A promoção
-  // tem aba própria porque é de UMA loja, com prazo — não cabe numa célula da
-  // planilha, que mostra o preço de uma loja só para N filiais.
-  const [view, setView] = useState<"ESTOQUE" | "PROMOCOES">("ESTOQUE");
+  // Aba da tela: a planilha de estoque, a gestão de promoções ou o assistente
+  // de IA. A promoção tem aba própria porque é de UMA loja, com prazo — não
+  // cabe numa célula da planilha, que mostra o preço de uma loja só para N
+  // filiais. O assistente também: ele lê o estoque inteiro e devolve texto e
+  // planilhas, não cabe numa célula.
+  const [view, setView] = useState<"ESTOQUE" | "PROMOCOES" | "IA">("ESTOQUE");
   const today = useToday();
 
   // A empresa do usuario aparece sempre como primeira coluna; as demais seguem
@@ -1261,18 +1264,24 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
     }`;
 
   // O vendedor não administra preço — para ele a promoção aparece no catálogo.
-  const tabBar = !isVendedor && (
+  // O assistente, porém, é de todo mundo: ele só LÊ o que a pessoa já vê.
+  const tabBar = (
     <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 border border-slate-200 rounded-xl w-fit">
       <button type="button" onClick={() => setView("ESTOQUE")} className={tabClass(view === "ESTOQUE")}>
         <Building2 size={13} /> Estoque
       </button>
-      <button type="button" onClick={() => setView("PROMOCOES")} className={tabClass(view === "PROMOCOES")}>
-        <Tag size={13} className="text-rose-600" /> Valor promocional
-        {activePromoCount > 0 && (
-          <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black leading-none">
-            {activePromoCount}
-          </span>
-        )}
+      {!isVendedor && (
+        <button type="button" onClick={() => setView("PROMOCOES")} className={tabClass(view === "PROMOCOES")}>
+          <Tag size={13} className="text-rose-600" /> Valor promocional
+          {activePromoCount > 0 && (
+            <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black leading-none">
+              {activePromoCount}
+            </span>
+          )}
+        </button>
+      )}
+      <button type="button" onClick={() => setView("IA")} className={tabClass(view === "IA")}>
+        <Sparkles size={13} className="text-gold-600" /> Assistente IA
       </button>
     </div>
   );
@@ -1282,6 +1291,15 @@ export default function UnifiedStock({ items, user, companies: companiesProp, on
       <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-5">
         {tabBar}
         <PromotionsManager items={items} companies={companies} user={user} onUpdateItem={onUpdateItem} />
+      </div>
+    );
+  }
+
+  if (view === "IA") {
+    return (
+      <div className="bg-white p-4 sm:p-6 rounded-3xl border border-slate-200 shadow-sm space-y-5">
+        {tabBar}
+        <AssistantChat items={items} movements={movements} companies={companies} user={user} />
       </div>
     );
   }
