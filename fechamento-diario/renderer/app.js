@@ -893,6 +893,42 @@ function renderLastFullBackup(at) {
   el.textContent = at ? new Date(at).toLocaleDateString('pt-BR') : 'ainda nenhum — sai no próximo fechamento';
 }
 
+// ── IA local do assistente ──────────────────────────────────────
+// O processo principal instala (Ollama + modelo); aqui só mostramos o
+// estado e o progresso, e damos os botões de instalar, cancelar e desligar
+// a instalação automática.
+function renderAiStatus(status) {
+  if (!status) return;
+  const lines = [];
+  if (status.running) {
+    lines.push(`IA local ligada${status.models && status.models.length ? ` · modelo(s): ${status.models.slice(0, 4).join(', ')}` : ' · nenhum modelo baixado ainda'}`);
+  } else {
+    lines.push('IA local ainda não instalada neste computador.');
+  }
+  lines.push(`Modelo do assistente: ${status.model || ''}`);
+  if (status.lastError) lines.push(`Último erro: ${status.lastError}`);
+  $('ai-status').innerHTML = lines.map(escapeHtml).join('<br>');
+  $('ai-auto').checked = !!status.setupWanted;
+  $('btn-ai-setup').disabled = !!status.busy;
+  $('btn-ai-cancel').style.display = status.busy ? '' : 'none';
+  if (status.progress && status.progress.text) renderAiProgress(status.progress);
+}
+
+function renderAiProgress(progress) {
+  if (!progress) return;
+  const percent = typeof progress.percent === 'number' && progress.percent > 0 ? ` (${progress.percent}%)` : '';
+  $('ai-progress').textContent = `${progress.text || ''}${percent}`;
+  if (progress.step === 'done' || progress.step === 'error') refreshAi();
+}
+
+async function refreshAi() {
+  try {
+    renderAiStatus(await window.fechamento.aiGetStatus());
+  } catch (err) {
+    console.warn('Não consegui ler o estado da IA local:', err);
+  }
+}
+
 function renderAutoCard(autostart, hour) {
   $('auto-pill').textContent = autostart ? 'Automático ligado' : 'Atenção';
   $('auto-pill').classList.toggle('off', !autostart);
@@ -913,6 +949,7 @@ async function enterMain() {
   showMessage($('main-msg'), '', '');
   showView('main');
   await refreshState();
+  await refreshAi();
 }
 
 async function handleSaveNow() {
@@ -999,6 +1036,31 @@ $('btn-other-google').addEventListener('click', async () => {
 });
 $('btn-save').addEventListener('click', handleSaveNow);
 $('btn-full-backup').addEventListener('click', handleFullBackupNow);
+
+$('btn-ai-setup').addEventListener('click', async () => {
+  const btn = $('btn-ai-setup');
+  btn.disabled = true;
+  $('ai-progress').textContent = 'Começando…';
+  try {
+    const r = await window.fechamento.aiSetup();
+    if (!r || !r.ok) throw new Error((r && r.error) || 'A IA local não foi instalada.');
+    $('ai-progress').textContent = `IA local pronta (${r.model}).`;
+  } catch (err) {
+    $('ai-progress').textContent = friendlyError(err);
+  } finally {
+    btn.disabled = false;
+    refreshAi();
+  }
+});
+$('btn-ai-cancel').addEventListener('click', async () => {
+  await window.fechamento.aiCancel();
+  $('ai-progress').textContent = 'Cancelando…';
+});
+$('ai-auto').addEventListener('change', async (e) => {
+  const enabled = await window.fechamento.aiSetAuto(e.target.checked);
+  e.target.checked = !!enabled;
+});
+window.fechamento.onAiProgress(renderAiProgress);
 
 $('btn-folder').addEventListener('click', async () => {
   const chosen = await window.fechamento.chooseFolder();

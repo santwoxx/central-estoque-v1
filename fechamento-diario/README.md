@@ -50,7 +50,7 @@ o dono da loja recebe a dele. Vendedor não usa este programa.
 
 ## Como instalar (para enviar a quem vai usar)
 
-1. Baixe `Fechamento-Central-Estoque-Setup-2.4.0.exe` e abra.
+1. Baixe `Fechamento-Central-Estoque-Setup-2.5.0.exe` e abra.
 2. O Windows vai mostrar **"O Windows protegeu o computador"**. É porque o
    programa não tem assinatura digital paga — não é vírus. Clique em
    **Mais informações** → **Executar assim mesmo**.
@@ -100,6 +100,28 @@ o dono da loja recebe a dele. Vendedor não usa este programa.
   baixas, sugestões e contatos dela; credenciais só dos vendedores dela).
   Usuários e pedidos de assinatura do motorista só entram no backup do
   administrador — e isso fica escrito em `conteudo.detalhes` do arquivo.
+
+## IA local do assistente
+
+O assistente do **Estoque Unificado** (aba Assistente IA) responde vendas,
+estoque, clientes e planilhas sozinho, sem IA nenhuma. Para a **conversa
+livre**, ele usa um modelo de linguagem que roda no próprio computador, e
+este programa deixa essa IA pronta:
+
+- Na primeira abertura depois de instalar, ele confere se o [Ollama](https://ollama.com)
+  está no ar; se não estiver, baixa o instalador oficial, instala em silêncio
+  (instalação por usuário, sem senha de administrador), baixa o modelo
+  `llama3.2:1b` (cerca de 1,3 GB) e libera a origem do sistema no Ollama
+  (`OLLAMA_ORIGINS`) para o navegador não recusar a conversa. É uma vez só.
+- A tela tem o cartão **IA local do assistente** com o progresso, o botão para
+  instalar/verificar de novo, o cancelar e a opção de desligar a instalação
+  automática.
+- O modelo é grande para baixar: acontece com o computador ligado e com
+  internet. Sem internet, ele tenta de novo no máximo uma vez por dia.
+- Nada sai do computador: o modelo roda na máquina e o sistema fala com ele
+  em `localhost:11434`.
+- Quem já tem Ollama (ou quer outro modelo) pode usar o dele: no assistente,
+  em **Modelo local**, informe o endereço e o modelo.
 
 ## Segurança
 

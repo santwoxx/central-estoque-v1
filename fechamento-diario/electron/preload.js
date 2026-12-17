@@ -12,6 +12,13 @@ contextBridge.exposeInMainWorld('fechamento', {
   googleStart: () => ipcRenderer.invoke('auth:google-start'),
   quit: () => ipcRenderer.invoke('app:quit'),
 
+  // IA local do assistente (Ollama + modelo), instalada por este programa.
+  aiGetStatus: () => ipcRenderer.invoke('ai:get-status'),
+  aiSetup: () => ipcRenderer.invoke('ai:setup'),
+  aiCancel: () => ipcRenderer.invoke('ai:cancel'),
+  aiSetAuto: (enabled) => ipcRenderer.invoke('ai:set-auto', enabled),
+  onAiProgress: (handler) => ipcRenderer.on('ai:progress', (_e, progress) => handler(progress)),
+
   ready: (hasSession) => ipcRenderer.send('renderer:ready', { hasSession: !!hasSession }),
 
   // O processo principal pede os dados do dia; a tela lê o banco e devolve.

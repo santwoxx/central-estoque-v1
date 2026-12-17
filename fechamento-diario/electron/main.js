@@ -4,6 +4,7 @@ const fs = require('fs');
 const http = require('http');
 const crypto = require('crypto');
 const { writeClosing, writeFullBackup } = require('./dailyBackup');
+const localAi = require('./localAi');
 
 // ─────────────────────────────────────────────────────────────────
 // FECHAMENTO CENTRAL ESTOQUE — processo principal
@@ -34,6 +35,14 @@ const { writeClosing, writeFullBackup } = require('./dailyBackup');
 //   • a planilha ganhou o ESTOQUE EM GERAL (todas as lojas numa aba), as
 //     VENDAS DO MÊS, o RESUMO DE VENDAS do mês (por dia e por loja) e os
 //     CLIENTES QUE COMPRARAM — o mês é lido uma vez por fechamento.
+//
+// O que mudou na versão 2.5 (IA local do assistente):
+//   • na primeira abertura, o programa instala sozinho a IA local do
+//     assistente do Estoque Unificado: baixa o Ollama, instala em silêncio,
+//     baixa o modelo e libera a origem do sistema (ver electron/localAi.js);
+//   • a tela mostra o progresso, cancela e liga/desliga a instalação
+//     automática. Sem IA, o assistente continua respondendo vendas,
+//     estoque e planilhas.
 // ─────────────────────────────────────────────────────────────────
 
 const CLOSE_HOUR = 18;
@@ -79,6 +88,10 @@ function start() {
   let nextRetryAt = 0;
   let pendingGoogle = null;
   const pendingRuns = new Map();
+  // IA local (Ollama + modelo): uma instalação por vez, com progresso
+  // guardado para a tela que abrir depois ainda ver onde está.
+  let aiInFlight = null;
+  let aiLastProgress = { step: 'idle', text: '' };
 
   const startedHidden = process.argv.includes('--hidden');
   const RENDERER_DIR = path.join(__dirname, '..', 'renderer');
@@ -522,6 +535,60 @@ function start() {
     });
   }
 
+  // ── IA local do assistente (Ollama + modelo) ────────────────────
+  // O assistente do Estoque Unificado usa um modelo de linguagem que roda
+  // no próprio computador. Instalar isso é trabalho de máquina, não da
+  // pessoa: o programa baixa o Ollama, instala em silêncio, baixa o modelo
+  // e libera a origem do sistema. Roda uma vez; depois é só conferir.
+  const aiModel = () => readConfig().aiModel || localAi.DEFAULT_MODEL;
+  const aiSetupWanted = () => readConfig().aiSetup !== false;
+
+  // Vence uma vez; se falhou (sem internet, por exemplo), tenta de novo no
+  // máximo 1 vez por dia — não a cada abertura do programa.
+  function aiSetupDue() {
+    const cfg = readConfig();
+    if (cfg.aiSetupDone) return false;
+    if (!cfg.aiSetupTriedAt) return true;
+    const tried = new Date(cfg.aiSetupTriedAt).getTime();
+    return !tried || Number.isNaN(tried) || Date.now() - tried > 24 * 60 * 60 * 1000;
+  }
+
+  function sendAiProgress(progress) {
+    aiLastProgress = progress;
+    if (mainWindow) mainWindow.webContents.send('ai:progress', progress);
+  }
+
+  async function runAiSetup(opts = {}) {
+    if (aiInFlight) return aiInFlight;
+    aiInFlight = (async () => {
+      try {
+        const result = await localAi.setupLocalAi({
+          model: aiModel(),
+          onProgress: sendAiProgress
+        });
+        writeConfig({
+          aiSetupDone: true,
+          aiSetupAt: new Date().toISOString(),
+          aiModel: result.model,
+          aiSetupLastError: ''
+        });
+        if (!opts.quiet) {
+          notify('IA local pronta', 'O assistente do Estoque Unificado já pode conversar neste computador.');
+        }
+        return result;
+      } catch (err) {
+        const error = (err && err.message) || String(err);
+        writeConfig({ aiSetupLastError: error, aiSetupTriedAt: new Date().toISOString() });
+        sendAiProgress({ step: 'error', text: `A IA local não foi instalada: ${error}` });
+        if (!opts.quiet) notify('IA local não foi instalada', `${error} Abra o programa e tente de novo.`);
+        return { ok: false, error };
+      } finally {
+        aiInFlight = null;
+      }
+    })();
+    return aiInFlight;
+  }
+
   // Dias que passaram sem fechamento (computador desligado às 18h). Só olha
   // para trás a partir do último fechamento feito — na primeira instalação não
   // há passado para recuperar.
@@ -619,6 +686,31 @@ function start() {
   ipcMain.handle('closing:run-now', () => runClosing(dayKey(new Date()), { manual: true }));
   ipcMain.handle('backup:run-now', () => runFullBackup({ manual: true, force: true }));
 
+  // IA local: a tela pergunta o estado, manda instalar de novo e cancela.
+  ipcMain.handle('ai:get-status', async () => {
+    const cfg = readConfig();
+    const status = await localAi.ollamaStatus();
+    return {
+      running: status.running,
+      models: status.models,
+      model: aiModel(),
+      setupDone: !!cfg.aiSetupDone,
+      setupWanted: aiSetupWanted(),
+      lastError: cfg.aiSetupLastError || '',
+      busy: !!aiInFlight,
+      progress: aiLastProgress
+    };
+  });
+  ipcMain.handle('ai:setup', () => runAiSetup({}));
+  ipcMain.handle('ai:cancel', () => {
+    localAi.cancelSetup();
+    return true;
+  });
+  ipcMain.handle('ai:set-auto', (_e, enabled) => {
+    writeConfig({ aiSetup: !!enabled });
+    return aiSetupWanted();
+  });
+
   ipcMain.on('closing:collected', (_e, msg) => {
     const waiting = msg && pendingRuns.get(msg.id);
     if (!waiting) return;
@@ -676,5 +768,12 @@ function start() {
     createWindow();
     createTray();
     setInterval(tick, 60000);
+
+    // IA local: uma vez, sozinha, com o programa já aberto (a janela mostra o
+    // progresso). A espera de 10s deixa a primeira leitura do banco passar
+    // antes de um download de ~1 GB começar.
+    if (aiSetupWanted() && aiSetupDue()) {
+      setTimeout(() => { runAiSetup({ quiet: false }); }, 10000);
+    }
   });
 }

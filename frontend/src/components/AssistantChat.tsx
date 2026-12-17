@@ -209,7 +209,12 @@ export default function AssistantChat({ items, movements, companies, user }: Ass
           ? `Ollama no ar. Modelos baixados: ${models.slice(0, 6).join(", ")}${models.length > 6 ? "…" : ""}.`
           : "Ollama no ar, mas nenhum modelo baixado ainda. Rode: ollama pull llama3.2:3b"
       });
-      if (!modelName && models.length === 1) setModelName(models[0]);
+      if (!modelName && models.length > 0) {
+        // Já preenche o campo com o modelo que o Fechamento Central Estoque
+        // instala por padrão (ou o primeiro que existir na máquina), para
+        // ninguém precisar digitar nome de modelo.
+        setModelName(models.find((m) => m.toLowerCase().startsWith("llama3.2:1b")) || models[0]);
+      }
     } catch (err: any) {
       setTestState({ status: "error", text: err?.message || String(err) });
     }
@@ -334,7 +339,7 @@ export default function AssistantChat({ items, movements, companies, user }: Ass
                 type="text"
                 value={modelName}
                 onChange={(e) => setModelName(e.target.value)}
-                placeholder="ex.: llama3.2:3b"
+                placeholder="ex.: llama3.2:1b"
                 className="w-full px-3 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-200 rounded-xl outline-none focus:ring-4 focus:ring-gold-500/10 focus:border-gold-500"
               />
             </div>
@@ -356,7 +361,9 @@ export default function AssistantChat({ items, movements, companies, user }: Ass
             )}
           </div>
           <p className="text-[10px] text-slate-500 font-semibold leading-relaxed">
-            Para instalar: baixe o Ollama em ollama.com, rode <b>ollama pull llama3.2:3b</b> e deixe o Ollama aberto.
+            Se o programa <b>Fechamento Central Estoque</b> estiver instalado neste computador, a IA já vem pronta
+            (ele baixa o Ollama e o modelo sozinho): basta clicar em <b>Testar conexão</b> e o modelo é preenchido.
+            Para instalar à mão: baixe o Ollama em ollama.com, rode <b>ollama pull llama3.2:1b</b> e deixe o Ollama aberto.
             Se a conexão for recusada, abra o Ollama com a variável <b>OLLAMA_ORIGINS</b> apontando para este sistema
             (ou <b>*</b>). O modelo roda no seu computador; nenhum dado vai para a internet.
           </p>

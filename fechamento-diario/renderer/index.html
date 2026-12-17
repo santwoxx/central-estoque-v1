@@ -252,6 +252,29 @@
     </div>
 
     <div class="card">
+      <label>IA local do assistente</label>
+      <div id="ai-status" class="path">Conferindo…</div>
+      <div id="ai-progress" class="hint"></div>
+      <div class="row">
+        <button id="btn-ai-setup" class="dark" type="button">Baixar / verificar a IA agora</button>
+        <button id="btn-ai-cancel" class="ghost" type="button" style="display:none">Cancelar</button>
+      </div>
+      <p class="hint">
+        O assistente do Estoque Unificado responde vendas, estoque e planilhas sozinho.
+        Para conversar livremente, ele usa um modelo de IA que roda neste computador:
+        o programa baixa e instala na primeira vez (cerca de 1,3 GB, sem senha de
+        administrador). Nada sai daqui.
+      </p>
+      <label class="check" style="margin-top:10px">
+        <input id="ai-auto" type="checkbox" />
+        <span>
+          Instalar sozinha quando o programa abrir
+          <small>Desligado, ela só é instalada pelo botão acima.</small>
+        </span>
+      </label>
+    </div>
+
+    <div class="card">
       <label>Pasta dos fechamentos</label>
       <div id="folder" class="path"></div>
       <div class="row">

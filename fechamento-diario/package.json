@@ -1,7 +1,7 @@
 {
   "name": "fechamento-central-estoque",
-  "version": "2.4.0",
-  "description": "Salva sozinho, todo dia às 18h, numa pasta com a data: estoque em geral, vendas do dia e do mês, clientes que compraram, movimento e fornecedores/clientes — e, a cada 7 dias, o backup completo do sistema.",
+  "version": "2.5.0",
+  "description": "Salva sozinho, todo dia às 18h, numa pasta com a data: estoque em geral, vendas do dia e do mês, clientes que compraram, movimento e fornecedores/clientes; a cada 7 dias o backup completo; e instala a IA local do assistente do Estoque Unificado.",
   "author": "Central Estoque",
   "main": "electron/main.bundle.js",
   "scripts": {
