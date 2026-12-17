@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Bot, Download, Loader2, Send, Settings2, Sparkles, Trash2, User as UserIcon } from "lucide-react";
 import { Company, MovementLog, StockItem } from "../types";
+import { useParties, type PartiesUser } from "../hooks/useParties";
 import {
-  AssistantReport, AssistantTable, answerQuestion, buildContextSummary, tableToText
+  AssistantReport, AssistantTable, answerQuestion, buildContextSummary, normalizeText, tableToText
 } from "../utils/assistant";
 import {
   chatWithLocalModel, DEFAULT_LOCAL_MODEL_URL, listLocalModels, LocalModelConfig, LocalModelMessage
@@ -173,7 +174,23 @@ function MessageBubble({ message, onSuggestion }: { message: ChatMessage; onSugg
 }
 
 export default function AssistantChat({ items, movements, companies, user }: AssistantChatProps) {
-  const ctx = useMemo(() => ({ items, movements, companies, user }), [items, movements, companies, user]);
+  // Cadastro de contatos: é ele que responde "quantos clientes eu tenho?".
+  // A leitura respeita as regras do banco (admin: tudo; dono: a loja dele;
+  // vendedor: nada) e falha em silêncio, com o aviso dentro do assistente.
+  const parties = useParties(user as PartiesUser);
+
+  const ctx = useMemo(
+    () => ({
+      items,
+      movements,
+      companies,
+      user,
+      customers: parties.customers,
+      suppliers: parties.suppliers,
+      partiesError: parties.error
+    }),
+    [items, movements, companies, user, parties.customers, parties.suppliers, parties.error]
+  );
 
   const [messages, setMessages] = useState<ChatMessage[]>(() => {
     const welcome = answerQuestion("", ctx);
@@ -193,6 +210,33 @@ export default function AssistantChat({ items, movements, companies, user }: Ass
   useEffect(() => writePref("cs.ai.ollama.enabled", useModel ? "1" : "0"), [useModel]);
   useEffect(() => writePref("cs.ai.ollama.url", modelUrl), [modelUrl]);
   useEffect(() => writePref("cs.ai.ollama.model", modelName), [modelName]);
+
+  // ── Descoberta automática ────────────────────────────────────
+  // O Fechamento Central Estoque instala o Ollama e o modelo sozinho. Na
+  // primeira vez que esta aba abre (sem preferência salva), ela procura a
+  // IA e já liga tudo: ninguém precisa digitar nome de modelo.
+  // Se não houver Ollama (ou a origem não estiver liberada), fica calado e
+  // o assistente embutido continua.
+  const hadSavedPreference = useRef(readPref("cs.ai.ollama.enabled", "") !== "");
+  useEffect(() => {
+    let alive = true;
+    listLocalModels({ url: modelUrl, model: modelName })
+      .then((models) => {
+        if (!alive || models.length === 0) return;
+        if (!modelName) {
+          setModelName(models.find((m) => m.toLowerCase().startsWith("llama3.2:1b")) || models[0]);
+        }
+        if (!hadSavedPreference.current) setUseModel(true);
+      })
+      .catch(() => {
+        // Sem IA local: o embutido responde tudo menos a conversa livre.
+      });
+    return () => {
+      alive = false;
+    };
+    // Uma vez, ao abrir a aba.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -242,11 +286,16 @@ export default function AssistantChat({ items, movements, companies, user }: Ass
       source: "embutido"
     };
 
-    // O modelo só entra onde o embutido não soube responder: pergunta
-    // conhecida (venda, estoque, cliente, planilha) é sempre a conta exata
-    // do sistema, não a palavra do modelo.
+    // O modelo entra: (a) quando o embutido não soube responder, ou (b)
+    // quando a pergunta pede conversa (explicar, analisar, comparar...).
+    // Pergunta de número pura continua só com a conta exata do sistema.
+    const wantsConversation = /\b(explique|explica|por que|porque|como|resuma|resumo|analise|analisa|compare|comparar|sugira|sugestao|o que acha|me ajuda|ajude|converse|conversar|quem e voce|ola|oi)\b/.test(
+      normalizeText(text)
+    );
     const config: LocalModelConfig = { url: modelUrl, model: modelName };
-    if (useModel && modelName.trim() && local.intent === "ajuda") {
+    let extra: ChatMessage | null = null;
+
+    if (useModel && modelName.trim() && (local.intent === "ajuda" || wantsConversation)) {
       try {
         const context =
           `DADOS DO SISTEMA AGORA:\n${buildContextSummary(ctx)}\n\n` +
@@ -257,16 +306,25 @@ export default function AssistantChat({ items, movements, companies, user }: Ass
           ...history,
           { role: "user", content: text }
         ]);
-        reply = { ...reply, text: answer, source: "ollama", suggestions: undefined };
+        if (local.intent === "ajuda") {
+          // Sem resposta exata: o modelo é a resposta.
+          reply = { ...reply, text: answer, source: "ollama", suggestions: undefined };
+        } else {
+          // Com números exatos na tela, o modelo vira um complemento em
+          // bolha separada — nunca substitui a conta do sistema.
+          extra = { id: uid(), role: "assistant", text: answer, source: "ollama" };
+        }
       } catch (err: any) {
-        reply = {
-          ...reply,
-          text: `${local.text}\n\n(Modelo local indisponível: ${err?.message || err}. Respondi pelo assistente embutido.)`
-        };
+        if (local.intent === "ajuda") {
+          reply = {
+            ...reply,
+            text: `${local.text}\n\n(Modelo local indisponível: ${err?.message || err}. Respondi pelo assistente embutido.)`
+          };
+        }
       }
     }
 
-    setMessages((prev) => [...prev, reply]);
+    setMessages((prev) => [...prev, reply, ...(extra ? [extra] : [])]);
     setBusy(false);
   };
 

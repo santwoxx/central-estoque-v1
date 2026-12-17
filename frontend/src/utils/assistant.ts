@@ -1,4 +1,4 @@
-import { Company, MovementLog, StockItem } from "../types";
+import { Company, MovementLog, Party, StockItem } from "../types";
 import { formatBRL, isLowStock, minStockOf, toMillis } from "../utils";
 import { PAYMENT_METHOD_LABEL } from "./calculationAssumptions";
 
@@ -35,6 +35,11 @@ export interface AssistantContext {
   movements: MovementLog[];
   companies: Company[];
   user: AssistantUser;
+  // Cadastro de contatos (hooks/useParties.ts). Opcional: quando a tela não
+  // tem o cadastro carregado, o assistente diz isso em vez de responder zero.
+  customers?: Party[];
+  suppliers?: Party[];
+  partiesError?: string;
   now?: Date;
 }
 
@@ -44,7 +49,7 @@ export interface AssistantTable {
   rows: (string | number)[][];
 }
 
-export type AssistantReportKind = "vendas" | "estoque" | "clientes" | "ranking" | "movimentos";
+export type AssistantReportKind = "vendas" | "estoque" | "clientes" | "fornecedores" | "ranking" | "movimentos";
 
 export interface AssistantReport {
   kind: AssistantReportKind;
@@ -470,6 +475,41 @@ function buildStockReport(items: StockItem[], companyId: string | null): Assista
   };
 }
 
+// Cadastro de contatos (clientes/fornecedores) em planilha: é o "relatório de
+// clientes" quando a pergunta é sobre o CADASTRO, não sobre quem comprou.
+function buildRegisteredReport(
+  parties: Party[],
+  kind: "CLIENTE" | "FORNECEDOR",
+  day: string
+): AssistantReport {
+  const rows = [...parties]
+    .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "pt-BR"))
+    .map((p) => [
+      p.name || "",
+      p.document || "",
+      p.contactName || "",
+      p.phone || "",
+      p.email || "",
+      p.address || "",
+      p.city || "",
+      p.state || "",
+      p.companyName || "",
+      p.active === false ? "Inativo" : "Ativo",
+      p.notes || ""
+    ]);
+  const label = kind === "CLIENTE" ? "clientes" : "fornecedores";
+  return {
+    kind: kind === "CLIENTE" ? "clientes" : "fornecedores",
+    fileName: `${label}-cadastrados-${day}.csv`,
+    csv: csvOf(
+      ["Nome", "CPF/CNPJ", "Contato", "Telefone/WhatsApp", "E-mail", "Endereço", "Cidade", "UF", "Loja", "Situação", "Observações"],
+      rows
+    ),
+    lineCount: rows.length,
+    periodLabel: "cadastro de agora"
+  };
+}
+
 function buildClientsReport(agg: SalesAgg, period: AssistantPeriod): AssistantReport {
   const rows = Array.from(agg.byClient.values())
     .sort((a, b) => b.value - a.value || b.units - a.units)
@@ -746,6 +786,71 @@ function clientsReply(question: string, ctx: AssistantContext, now: Date): Assis
   };
 }
 
+// ── Cadastro de clientes / fornecedores ─────────────────────────
+// Diferente de "clientes que compraram" (abaixo): aqui é o cadastro de
+// contato de Cadastros e Ajustes → Fornecedores e Clientes, que chega
+// pelo useParties. Sem ele carregado, responde que não sabe em vez de 0.
+function registryReply(question: string, ctx: AssistantContext, kind: "CLIENTE" | "FORNECEDOR"): AssistantReply {
+  const label = kind === "CLIENTE" ? "cliente" : "fornecedor";
+  const list = (kind === "CLIENTE" ? ctx.customers : ctx.suppliers) || [];
+  const loaded = kind === "CLIENTE" ? Array.isArray(ctx.customers) : Array.isArray(ctx.suppliers);
+  if (!loaded) {
+    return {
+      intent: "cadastro-contatos",
+      text:
+        `Ainda não recebi o cadastro de ${label}s nesta tela, então não sei contar. ` +
+        "Abra Cadastros e Ajustes → Fornecedores e Clientes ou tente de novo em instantes.",
+      suggestions: ["Quantas vendas fiz hoje?", "Produtos mais vendidos do mês"]
+    };
+  }
+
+  const company = matchCompany(question, ctx);
+  const companyId = company === "ALL" ? null : company ? company.id : null;
+  const scoped = companyId ? list.filter((p) => (p.companyId || "") === companyId) : list;
+  const active = scoped.filter((p) => p.active !== false).length;
+  const inactive = scoped.length - active;
+
+  const lines = [
+    companyId
+      ? `${scoped.length} ${label}(s) cadastrado(s) em ${scopeLabelOf(companyId, ctx)}`
+      : `${scoped.length} ${label}(s) cadastrado(s)`,
+    scoped.length
+      ? `${active} ativo(s)${inactive ? ` · ${inactive} inativo(s)` : ""}`
+      : `Nenhum ${label} cadastrado ainda.`
+  ];
+  if (ctx.partiesError) {
+    lines.push(`Atenção: o cadastro não foi lido agora (${ctx.partiesError}).`);
+  } else if (ctx.user.role === "vendedor" && scoped.length === 0) {
+    lines.push("Se a sua conta é de vendedor, o cadastro de contatos não é liberado para ela.");
+  }
+
+  const byCompany = new Map<string, { active: number; inactive: number }>();
+  for (const p of scoped) {
+    const key = p.companyName || "—";
+    const cur = byCompany.get(key) || { active: 0, inactive: 0 };
+    if (p.active === false) cur.inactive += 1;
+    else cur.active += 1;
+    byCompany.set(key, cur);
+  }
+
+  return {
+    intent: "cadastro-contatos",
+    text:
+      lines.join("\n") +
+      (kind === "CLIENTE" ? "\n(É o cadastro de contato, não as vendas: para quem comprou, pergunte \"clientes que mais compraram\".)" : ""),
+    table: byCompany.size > 1
+      ? {
+          title: "Por loja",
+          columns: ["Loja", "Ativos", "Inativos", "Total"],
+          rows: Array.from(byCompany.entries())
+            .sort((a, b) => b[1].active - a[1].active)
+            .map(([name, v]) => [name, v.active, v.inactive, v.active + v.inactive])
+        }
+      : undefined,
+    suggestions: [`Gerar planilha de ${label}s cadastrados`, "Clientes que mais compraram"]
+  };
+}
+
 function entriesReply(question: string, ctx: AssistantContext, now: Date): AssistantReply {
   const period = parsePeriod(question, now) || {
     from: new Date(now.getFullYear(), now.getMonth(), 1).getTime(),
@@ -831,7 +936,8 @@ function reportReply(question: string, ctx: AssistantContext, now: Date): Assist
   if (!wantsFile) return null;
 
   const isSales = /\b(venda|vendas|faturamento|faturei)\b/.test(t);
-  const isClients = /\bcliente|clientes\b/.test(t);
+  const isClients = /\bclientes?\b/.test(t);
+  const isSuppliers = /\bfornecedores?\b/.test(t);
   const isRanking = /\b(mais vendid\w*|ranking|top)\b/.test(t);
   const isMovements = /\b(movimenta|movimento|historico|entradas? e saidas?)\b/.test(t);
   const isStock = /\b(estoque|produto|saldo|inventario)\b/.test(t);
@@ -839,24 +945,44 @@ function reportReply(question: string, ctx: AssistantContext, now: Date): Assist
     ? "vendas"
     : isClients
       ? "clientes"
-      : isRanking
-        ? "ranking"
-        : isMovements
-          ? "movimentos"
-          : isStock
-            ? "estoque"
-            : null;
+      : isSuppliers
+        ? "fornecedores"
+        : isRanking
+          ? "ranking"
+          : isMovements
+            ? "movimentos"
+            : isStock
+              ? "estoque"
+              : null;
   if (!kind) return null;
 
   const company = matchCompany(question, ctx);
   const companyId = company === "ALL" ? null : company ? company.id : null;
   const companyLabel = scopeLabelOf(companyId, ctx);
 
+  // "Relatório de clientes" é o CADASTRO; "clientes que compraram" é venda.
+  const wantsPurchases = /\b(compraram|comprador\w*|compras?|vendas?|vendeu)\b/.test(t);
   let report: AssistantReport;
   let text: string;
   if (kind === "estoque") {
     report = buildStockReport(ctx.items, companyId);
     text = `Planilha do estoque pronta · ${companyLabel}`;
+  } else if (kind === "clientes" && !wantsPurchases) {
+    report = buildRegisteredReport(
+      (ctx.customers || []).filter((p) => !companyId || p.companyId === companyId),
+      "CLIENTE",
+      dayKeyOf(new Date())
+    );
+    text = `Planilha dos clientes cadastrados · ${companyLabel}`;
+    if (ctx.customers === undefined) text += "\nAtenção: o cadastro de contatos não está carregado nesta tela.";
+  } else if (kind === "fornecedores") {
+    report = buildRegisteredReport(
+      (ctx.suppliers || []).filter((p) => !companyId || p.companyId === companyId),
+      "FORNECEDOR",
+      dayKeyOf(new Date())
+    );
+    text = `Planilha dos fornecedores cadastrados · ${companyLabel}`;
+    if (ctx.suppliers === undefined) text += "\nAtenção: o cadastro de contatos não está carregado nesta tela.";
   } else {
     // Vendas/movimentos: sem período dito, o mês é o recorte útil do relatório.
     const parsed = parsePeriod(question, now);
@@ -910,7 +1036,13 @@ export function answerQuestion(question: string, ctx: AssistantContext): Assista
   // venda, mas a pergunta é sobre o que mais saiu, não sobre o faturamento.
   if (/\b(mais vendid\w*|ranking|top \d+|campe\w*)\b/.test(t)) return rankingReply(question, safeCtx, now);
   if (/\b(vendas?|vendi|vendid[oa]s?|faturamento|faturei|faturou)\b/.test(t)) return salesReply(question, safeCtx, now);
-  if (/\b(clientes?|comprador(es)?)\b/.test(t)) return clientsReply(question, safeCtx, now);
+  if (/\bfornecedores?\b/.test(t)) return registryReply(question, safeCtx, "FORNECEDOR");
+  if (/\b(clientes?|comprador(es)?)\b/.test(t)) {
+    // São duas perguntas diferentes: QUEM COMPROU (vendas) x QUANTOS estão
+    // cadastrados (cadastro de contato).
+    if (/\b(compraram|comprador\w*|compras?|vendas?|vendeu)\b/.test(t)) return clientsReply(question, safeCtx, now);
+    return registryReply(question, safeCtx, "CLIENTE");
+  }
   if (/\b(compras?|entradas?|entrou|recebi|recebidas?|chegou|reposicao)\b/.test(t) && !/\bestoque\b/.test(t)) {
     return entriesReply(question, safeCtx, now);
   }
@@ -932,13 +1064,18 @@ export function buildContextSummary(ctx: AssistantContext): string {
   const todaySales = aggregateSales(ctx.movements, today.from, today.to, null);
   const stock = aggregateStock(ctx.items, null);
   const companies = (ctx.companies || []).map((c) => c.name).filter(Boolean);
+  const contacts =
+    Array.isArray(ctx.customers) || Array.isArray(ctx.suppliers)
+      ? `Contatos cadastrados: ${ctx.customers?.length ?? 0} cliente(s), ${ctx.suppliers?.length ?? 0} fornecedor(es).`
+      : "";
   return [
     `Data de hoje: ${brDate(now)} (${dayKeyOf(now)}).`,
     `Lojas: ${companies.length ? companies.join(", ") : "nenhuma cadastrada"}.`,
     `Vendas de hoje (todas as lojas): ${todaySales.operations} venda(s), ${fmtInt(todaySales.units)} pneu(s), ${formatBRL(todaySales.value)}.`,
     `Estoque agora: ${fmtInt(stock.units)} pneu(s) em ${fmtInt(stock.products)} produto(s), valor à vista ${formatBRL(stock.valueCash)}, ${stock.reserved} reservado(s), ${stock.low} abaixo do mínimo, ${stock.zero} zerado(s).`,
+    contacts,
     `Usuário: ${ctx.user.displayName || "—"} (${ctx.user.role || "user"}${ctx.user.companyName ? ` · ${ctx.user.companyName}` : ""}).`
-  ].join("\n");
+  ].filter(Boolean).join("\n");
 }
 
 // Tabela em texto puro, para caber no contexto do modelo local.
