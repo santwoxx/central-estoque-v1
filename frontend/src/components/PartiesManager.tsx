@@ -15,19 +15,22 @@ import {
   RotateCcw,
   Search,
   Truck,
+  Upload,
   Users,
   X
 } from "lucide-react";
-import type { Company, Party, PartyInput, PartyKind, UserRole } from "../types";
+import type { Company, ErpCustomerFile, Party, PartyInput, PartyKind, UserRole } from "../types";
 import {
   findDuplicateParty,
   formatDocument,
   formatPhone,
   onlyDigits,
+  partyErrorMessage,
   partyKindLabel,
   partyNameKey,
   validatePartyInput
 } from "../utils/parties";
+import { importParties, planPartyImport } from "../utils/partyImport";
 import StoreChip from "./StoreChip";
 import DateRangeFilter from "./DateRangeFilter";
 import { toMillis } from "../utils";
@@ -127,6 +130,20 @@ export default function PartiesManager({
   const [formError, setFormError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState("");
+
+  // ── Importação em massa de clientes do ERP ──────────────────────
+  // O arquivo (frontend/src/itabuna_clientes.json, gerado por
+  // tools/clientes-time-sistemas.py) é baixado só quando o botão é clicado
+  // (import() dinâmico) e o plano é recalculado a cada mudança da lista: o
+  // que já foi importado some da contagem sozinho.
+  const [importOpen, setImportOpen] = useState(false);
+  const [importFile, setImportFile] = useState<ErpCustomerFile | null>(null);
+  const [importLoading, setImportLoading] = useState(false);
+  const [importCompanyId, setImportCompanyId] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState({ written: 0, total: 0 });
+  const [importError, setImportError] = useState("");
+  const [importDone, setImportDone] = useState("");
 
   const companyNameOf = (companyId: string) => companies.find(c => c.id === companyId)?.name || "";
 
@@ -285,6 +302,62 @@ export default function PartiesManager({
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   };
 
+  // Prévia da importação: recalculada a cada mudança da lista de clientes, de
+  // modo que o que já foi gravado deixa de contar como "novo".
+  const importPlan = useMemo(() => {
+    const company = companies.find(c => c.id === importCompanyId);
+    if (!importFile || !company) return null;
+    return planPartyImport(importFile.customers, customers, company.id, company.name);
+  }, [importFile, importCompanyId, customers, companies]);
+
+  const openCustomerImport = () => {
+    setImportOpen(true);
+    setImportLoading(true);
+    setImportError("");
+    setImportDone("");
+    setImportProgress({ written: 0, total: 0 });
+    setImportFile(null);
+    void (async () => {
+      try {
+        // O JSON (~1,9 MB) só chega aqui quando o botão é usado.
+        const { ERP_CUSTOMER_FILES } = await import("../erpCustomerFiles");
+        const file = ERP_CUSTOMER_FILES.itabuna;
+        setImportFile(file);
+        // O nome no relatório é o da loja dona dos clientes ("Itabuna Pneus").
+        const storeKey = partyNameKey(file.source.store);
+        const match =
+          companies.find(c => partyNameKey(c.name) === storeKey) ||
+          companies.find(c => partyNameKey(c.name).includes(storeKey.split(" ").filter(Boolean)[0] || "")) ||
+          companies.find(c => partyNameKey(c.name).includes("itabuna"));
+        setImportCompanyId(match?.id || companyFilter || ownCompanyId || companies[0]?.id || "");
+      } catch (err: any) {
+        setImportError("Não foi possível carregar o arquivo de clientes do ERP: " + (err?.message || err));
+      } finally {
+        setImportLoading(false);
+      }
+    })();
+  };
+
+  const handleImportConfirm = async () => {
+    if (!importPlan || importing) return;
+    setImporting(true);
+    setImportError("");
+    setImportDone("");
+    try {
+      const result = await importParties(importPlan, user, p => setImportProgress(p));
+      setImportDone(
+        `${result.written} cliente(s) importados para ${importPlan.companyName}. ` +
+        `A lista atualiza sozinha (o cadastro vem do banco em tempo real).`
+      );
+      setKind("CLIENTE");
+      if (isAdmin) setCompanyFilter(importPlan.companyId);
+    } catch (err: any) {
+      setImportError(partyErrorMessage(err, true));
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const inputClass =
     "w-full px-3 py-2 border border-slate-200 rounded-lg text-xs font-semibold outline-none focus:ring-2 focus:ring-gold-500/20 focus:border-gold-500 bg-white text-slate-900";
   const labelClass = "block text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1";
@@ -399,6 +472,16 @@ export default function PartiesManager({
           >
             <FileSpreadsheet size={14} className="text-emerald-600" /> Exportar CSV ({visible.length})
           </button>
+          {isAdmin && kind === "CLIENTE" && (
+            <button
+              type="button"
+              onClick={openCustomerImport}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-bold rounded-lg text-[11px] shadow-sm cursor-pointer"
+              title="Cadastra em massa os clientes do relatório do ERP já embutido no sistema"
+            >
+              <Upload size={14} className="text-blue-600" /> Importar clientes do ERP
+            </button>
+          )}
           <span className="ml-auto text-slate-400 uppercase tracking-widest text-[10px] hidden sm:block">
             {visible.length} cadastro(s) na tela
           </span>
@@ -547,6 +630,151 @@ export default function PartiesManager({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Importação em massa de clientes do ERP */}
+      {importOpen && (
+        <div className="fixed inset-0 z-60 bg-slate-900/70 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-2xl max-h-[92vh] overflow-y-auto shadow-2xl">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-start justify-between gap-3 sticky top-0 bg-white z-10">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 uppercase tracking-wide">Importar clientes do ERP</h3>
+                <p className="text-[11px] font-bold text-slate-500 mt-1">
+                  Cadastro em massa a partir do relatório de clientes do Time Sistemas.
+                </p>
+              </div>
+              <button type="button" onClick={() => setImportOpen(false)} disabled={importing} className="text-slate-400 hover:text-slate-700 cursor-pointer shrink-0 disabled:opacity-40" title="Fechar">
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="px-5 py-4 space-y-3">
+              {importLoading && (
+                <div className="flex items-center gap-2 text-slate-500 text-xs font-bold py-6 justify-center">
+                  <Loader2 size={18} className="animate-spin" /> Carregando o arquivo de clientes do ERP…
+                </div>
+              )}
+
+              {importError && (
+                <div className="flex items-start gap-2 bg-red-50 border border-red-200 text-red-700 px-3 py-2.5 rounded-xl text-xs font-semibold leading-relaxed">
+                  <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                  <span>{importError}</span>
+                </div>
+              )}
+
+              {importDone && (
+                <div className="flex items-start gap-2 bg-emerald-50 border border-emerald-200 text-emerald-800 px-3 py-2.5 rounded-xl text-xs font-semibold leading-relaxed">
+                  <Check size={14} className="shrink-0 mt-0.5 stroke-[3px]" />
+                  <span>{importDone}</span>
+                </div>
+              )}
+
+              {importFile && (
+                <>
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-[11px] font-semibold text-slate-600 leading-relaxed">
+                    Relatório de <b>{importFile.source.issuedAt}</b> · {importFile.source.total} clientes lidos ·{" "}
+                    <b>{importFile.source.unique}</b> únicos no arquivo.
+                  </div>
+
+                  <div>
+                    <label className={labelClass}>Loja de destino *</label>
+                    <select
+                      value={importCompanyId}
+                      onChange={e => setImportCompanyId(e.target.value)}
+                      disabled={importing}
+                      className={`${inputClass} cursor-pointer`}
+                    >
+                      <option value="">Escolher a loja…</option>
+                      {companies.map(c => (
+                        <option key={c.id} value={c.id}>{c.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {importPlan ? (
+                    <>
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-2 py-2.5">
+                          <p className="text-lg font-black text-emerald-700">{importPlan.toCreate.length}</p>
+                          <p className="text-[9px] font-black uppercase tracking-wider text-emerald-700/80">novos</p>
+                        </div>
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 px-2 py-2.5">
+                          <p className="text-lg font-black text-slate-700">{importPlan.skipped.length}</p>
+                          <p className="text-[9px] font-black uppercase tracking-wider text-slate-500">já cadastrados</p>
+                        </div>
+                        <div className="rounded-xl border border-amber-200 bg-amber-50 px-2 py-2.5">
+                          <p className="text-lg font-black text-amber-700">{importPlan.invalid.length}</p>
+                          <p className="text-[9px] font-black uppercase tracking-wider text-amber-700/80">sem nome</p>
+                        </div>
+                      </div>
+
+                      {importPlan.toCreate.length > 0 && (
+                        <div className="border border-slate-200 rounded-xl p-3">
+                          <p className="text-[10px] font-black uppercase tracking-wider text-slate-500 mb-1.5">Primeiros nomes a cadastrar</p>
+                          <ul className="text-[11px] font-semibold text-slate-700 space-y-0.5 max-h-32 overflow-y-auto pr-1">
+                            {importPlan.toCreate.slice(0, 30).map((row, i) => (
+                              <li key={i} className="truncate">{row.name}{row.city ? ` · ${row.city}` : ""}</li>
+                            ))}
+                          </ul>
+                          {importPlan.toCreate.length > 30 && (
+                            <p className="text-[10px] font-bold text-slate-400 mt-1">…e mais {importPlan.toCreate.length - 30}.</p>
+                          )}
+                        </div>
+                      )}
+
+                      {importPlan.toCreate.length === 0 && !importDone && (
+                        <p className="text-[11px] font-bold text-slate-500">
+                          Nada a importar: todos os clientes do arquivo já estão cadastrados nesta loja.
+                        </p>
+                      )}
+
+                      <p className="text-[10px] font-semibold text-slate-400 leading-relaxed">
+                        Os já cadastrados não são tocados (nem duplicados, nem inativados). A gravação é em lotes;
+                        se uma falhar, os lotes anteriores ficam e dá para rodar de novo.
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-[11px] font-bold text-amber-700">Escolha a loja de destino para ver a prévia.</p>
+                  )}
+
+                  {importing && (
+                    <div>
+                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className="h-full bg-gold-500 transition-all"
+                          style={{ width: `${importProgress.total ? Math.round((importProgress.written / importProgress.total) * 100) : 0}%` }}
+                        />
+                      </div>
+                      <p className="text-[10px] font-bold text-slate-500 mt-1 text-center">
+                        {importProgress.written} de {importProgress.total} gravados…
+                      </p>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="px-5 py-4 border-t border-slate-100 flex items-center justify-end gap-2 sticky bottom-0 bg-white">
+              <button
+                type="button"
+                onClick={() => setImportOpen(false)}
+                disabled={importing}
+                className="px-4 py-2 rounded-lg bg-white border border-slate-200 text-slate-700 text-[11px] font-black uppercase tracking-wider cursor-pointer disabled:opacity-50"
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                onClick={handleImportConfirm}
+                disabled={importing || !importPlan || importPlan.toCreate.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 text-white text-[11px] font-black uppercase tracking-wider cursor-pointer disabled:opacity-50"
+              >
+                {importing ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+                {importing ? "Importando…" : `Importar ${importPlan?.toCreate.length ?? 0} cliente(s)`}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

@@ -82,6 +82,16 @@ A coleção `stock` é pública, porque o catálogo `/consulta` a lê sem login.
 
 Em **Cadastros e Ajustes**, a sub-aba **Fornecedores e Clientes** guarda o cadastro de contato de cada loja: nome/razão social, CPF/CNPJ, contato, telefone/WhatsApp, e-mail, endereço, cidade/UF e observações. Os nomes aparecem como sugestão no campo fornecedor do cadastro do pneu e no cliente da saída (texto livre continua aceito), e os fornecedores que já aparecem digitados nos pneus são oferecidos para virar cadastro com um toque. Detalhes em `frontend/src/utils/parties.ts`, `frontend/src/hooks/useParties.ts` e `frontend/src/components/PartiesManager.tsx`.
 
+### Injeção do relatório de clientes do ERP
+
+O relatório de clientes do Time (PDF) vira JSON com `tools/clientes-time-sistemas.py`:
+
+```bash
+python tools/clientes-time-sistemas.py clientes.pdf frontend/src/itabuna_clientes.json "--loja=Itabuna Pneus"
+```
+
+O script confere o total contra o rodapé do relatório e se recusa a gravar quando não bate, junta o cliente repetido (mesmo CPF/CNPJ; sem documento, o mesmo nome) e corta o nome no limite de 200 caracteres das regras. Na aba **Clientes** de Fornecedores e Clientes, o administrador usa **Importar clientes do ERP**: a prévia mostra quantos são novos, quantos já existem na loja de destino (pulados, nunca duplicados) e os primeiros nomes. A gravação é em lotes de 300 e rodar de novo depois de uma falha parcial só grava o que faltou. O arquivo é baixado sob demanda (`frontend/src/erpCustomerFiles.ts`), então quem não é administrador nunca o baixa.
+
 Como o cadastro não se perde:
 
 - Mora no Firestore (`suppliers/{id}` e `customers/{id}`), sempre preso a uma loja; o administrador lê/escreve em qualquer loja, o dono só na dele, vendedor e consulta pública não leem. A tela só avisa "salvo" depois que o banco confirma a gravação.

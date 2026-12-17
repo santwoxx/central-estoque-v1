@@ -1131,3 +1131,36 @@ export interface ErpSyncResult {
   conflicts: string[];           // gravação: sku cujo saldo mudou no meio (ficou de fora)
   items: ErpSyncPreviewItem[];
 }
+
+// ─────────────────────────────────────────────────────────────────
+// Clientes do ERP (relatório de clientes do Time Sistemas)
+//
+// O relatório em PDF vira este JSON com tools/clientes-time-sistemas.py e é
+// importado pela aba Cadastros e Ajustes → Fornecedores e Clientes, pelo
+// botão "Importar clientes do ERP" (só administrador). Cada linha é um
+// cliente da loja indicada em `source.store`.
+// ─────────────────────────────────────────────────────────────────
+export interface ErpCustomerRow {
+  code?: string;      // código no ERP (vai para as observações)
+  name: string;
+  document?: string;  // CPF/CNPJ só com dígitos; a tela formata
+  phone?: string;     // só dígitos; a tela formata
+  email?: string;
+  address?: string;
+  city?: string;
+  state?: string;
+  notes?: string;     // bairro, fantasia, RG/IE, telefone fixo…
+}
+
+export interface ErpCustomerFile {
+  source: {
+    system: string;
+    store: string;
+    issuedAt: string;
+    total: number;    // clientes lidos do PDF (antes de juntar repetidos)
+    unique: number;   // clientes únicos gravados no arquivo
+    sourceFile?: string;
+    generatedAt?: string;
+  };
+  customers: ErpCustomerRow[];
+}
